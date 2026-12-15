@@ -1,0 +1,12 @@
+{
+  "name": "dci-stats",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "ingest": "node src/ingest.js",
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}

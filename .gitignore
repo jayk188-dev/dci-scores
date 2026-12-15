@@ -1,0 +1,9 @@
+@"
+node_modules/
+data/
+dci.db
+dci.db-shm
+dci.db-wal
+logs/
+.env
+"@ | Set-Content -Path .gitignore -Encoding UTF8

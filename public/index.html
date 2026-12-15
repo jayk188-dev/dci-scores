@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>DCI Historical Stats</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+    th { background: #f4f4f4; }
+    .controls { display: flex; gap: 1rem; align-items: center; }
+  </style>
+</head>
+<body>
+  <h1>DCI Season Statistics</h1>
+  <div class="controls">
+    <label for="seasonSelect">Season:</label>
+    <select id="seasonSelect">
+      <option value="2024">2024</option>
+      <option value="2023">2023</option>
+      <option value="2022">2022</option>
+    </select>
+    <button id="loadBtn">Load Stats</button>
+  </div>
+
+  <table id="statsTable">
+    <thead>
+      <tr>
+        <th>Corps</th>
+        <th>Division</th>
+        <th>Shows</th>
+        <th>High Score</th>
+        <th>Season Avg</th>
+        <th>Peak GE</th>
+        <th>Peak Music</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <script src="app.js"></script>
+</body>
+</html>
