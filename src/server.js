@@ -1,52 +1,150 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
-import db from './db.js';
+import { DatabaseSync } from 'node:sqlite';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
+const DB_PATH = path.resolve(__dirname, '..', 'dci.db');
 
-app.use(express.static('public'));
+const db = new DatabaseSync(DB_PATH, { readOnly: true });
 
-// Complex query endpoint: Get stats per corps for a given season
-app.get('/api/stats/season/:year', (req, res) => {
-  const year = parseInt(req.params.year, 10);
+app.use(express.static(path.resolve(__dirname, '..', 'public')));
 
-  const query = db.prepare(`
-    SELECT 
-      c.name AS corps_name,
-      c.division,
-      COUNT(p.id) AS shows_performed,
-      ROUND(MAX(p.total_score), 3) AS high_score,
-      ROUND(AVG(p.total_score), 3) AS avg_score,
-      ROUND(MAX(p.general_effect), 3) AS peak_ge,
-      ROUND(MAX(p.music), 3) AS peak_music
-    FROM performances p
-    JOIN corps c ON p.corps_id = c.id
-    JOIN events e ON p.event_id = e.id
-    WHERE e.season = ?
-    GROUP BY c.id
-    ORDER BY high_score DESC
-  `);
+function parseListParam(rawValue) {
+  if (!rawValue || typeof rawValue !== 'string') return [];
+  return [...new Set(
+    rawValue
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean)
+  )];
+}
 
-  const results = query.all(year);
-  res.json(results);
+function buildInClause(columnSql, values, conditions, params) {
+  if (!values.length) return;
+  const placeholders = values.map(() => '?').join(', ');
+  conditions.push(`${columnSql} IN (${placeholders})`);
+  params.push(...values);
+}
+
+app.get('/api/filters', (req, res) => {
+  try {
+    const years = db
+      .prepare('SELECT DISTINCT season FROM competitions WHERE season IS NOT NULL ORDER BY season DESC')
+      .all()
+      .map((r) => r.season);
+
+    const corps = db
+      .prepare('SELECT DISTINCT name FROM corps WHERE name IS NOT NULL ORDER BY name ASC')
+      .all()
+      .map((r) => r.name);
+
+    const tournaments = db
+      .prepare('SELECT DISTINCT event_name FROM competitions WHERE event_name IS NOT NULL ORDER BY event_name ASC')
+      .all()
+      .map((r) => r.event_name);
+
+    const captions = db
+      .prepare('SELECT DISTINCT caption_name FROM caption_scores WHERE caption_name IS NOT NULL ORDER BY caption_name ASC')
+      .all()
+      .map((r) => r.caption_name);
+
+    const judges = db
+      .prepare('SELECT DISTINCT judge_name FROM caption_scores WHERE judge_name IS NOT NULL ORDER BY judge_name ASC')
+      .all()
+      .map((r) => r.judge_name);
+
+    res.json({ years, corps, tournaments, captions, judges });
+  } catch (err) {
+    console.error('Error loading filters:', err);
+    res.status(500).json({ error: 'Failed to load filter options' });
+  }
 });
 
-// Lookup all tournaments for a specific corps in a season
-app.get('/api/corps/:corpsName/season/:year', (req, res) => {
-  const { corpsName, year } = req.params;
+app.get('/api/scores', (req, res) => {
+  try {
+    const years = parseListParam(req.query.years);
+    const corpsList = parseListParam(req.query.corps);
+    const tournaments = parseListParam(req.query.tournaments);
+    const captions = parseListParam(req.query.captions);
+    const judgesList = parseListParam(req.query.judges);
 
-  const query = db.prepare(`
-    SELECT e.event_date, e.name AS event_name, p.rank, p.total_score
-    FROM performances p
-    JOIN corps c ON p.corps_id = c.id
-    JOIN events e ON p.event_id = e.id
-    WHERE c.name LIKE ? AND e.season = ?
-    ORDER BY e.event_date ASC
-  `);
+    const hasCaptionOrJudgeFilter = captions.length > 0 || judgesList.length > 0;
 
-  res.json(query.all(`%${corpsName}%`, parseInt(year, 10)));
+    const conditions = [];
+    const params = [];
+
+    buildInClause('comp.season', years, conditions, params);
+    buildInClause('co.name', corpsList, conditions, params);
+    buildInClause('comp.event_name', tournaments, conditions, params);
+    buildInClause('cs.caption_name', captions, conditions, params);
+    buildInClause('cs.judge_name', judgesList, conditions, params);
+
+    const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 250, 1), 1000);
+
+    const sql = hasCaptionOrJudgeFilter
+      ? `
+        SELECT DISTINCT
+          comp.season AS year,
+          comp.event_name AS tournament,
+          comp.date,
+          co.name AS corps_name,
+          co.division_name,
+          p.round,
+          p.total_score,
+          p.rank AS overall_rank,
+          cs.caption_name,
+          cs.caption_code,
+          cs.judge_name,
+          cs.score AS caption_score,
+          cs.rank AS caption_rank
+        FROM performances p
+        JOIN competitions comp ON comp.slug = p.competition_slug
+        JOIN corps co ON co.corps_key = p.corps_key
+        JOIN caption_scores cs ON cs.performance_id = p.id
+        ${whereSql}
+        ORDER BY comp.date DESC, p.total_score DESC, cs.caption_name ASC
+        LIMIT ?
+      `
+      : `
+        SELECT DISTINCT
+          comp.season AS year,
+          comp.event_name AS tournament,
+          comp.date,
+          co.name AS corps_name,
+          co.division_name,
+          p.round,
+          p.total_score,
+          p.rank AS overall_rank,
+          NULL AS caption_name,
+          NULL AS caption_code,
+          NULL AS judge_name,
+          NULL AS caption_score,
+          NULL AS caption_rank
+        FROM performances p
+        JOIN competitions comp ON comp.slug = p.competition_slug
+        JOIN corps co ON co.corps_key = p.corps_key
+        LEFT JOIN caption_scores cs ON cs.performance_id = p.id
+        ${whereSql}
+        ORDER BY comp.date DESC, p.total_score DESC
+        LIMIT ?
+      `;
+
+    params.push(limit);
+
+    const rows = db.prepare(sql).all(...params);
+    res.json({ count: rows.length, rows });
+  } catch (err) {
+    console.error('Error querying scores:', err);
+    res.status(500).json({ error: 'Failed to query scores' });
+  }
 });
 
 app.listen(PORT, () => {
-  console.log(`DCI Stats server running at http://localhost:${PORT}`);
+  console.log(`DCI Scores server running at http://localhost:${PORT}`);
 });

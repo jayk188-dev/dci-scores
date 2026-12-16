@@ -1,131 +1,158 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import fs from 'fs';
-import path from 'path';
-import db from './db.js';
 
-const KAGGLE_DB_PATH = path.resolve('data/kaggle_dci.db');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
-if (!fs.existsSync(KAGGLE_DB_PATH)) {
-  console.error(`Missing dataset file at: ${KAGGLE_DB_PATH}`);
+const ROOT_DIR = path.resolve(__dirname, '..');
+const SOURCE_DB_PATH = path.join(ROOT_DIR, 'data', 'kaggle_dci.db');
+const TARGET_DB_PATH = path.join(ROOT_DIR, 'dci.db');
+const SCHEMA_PATH = path.join(ROOT_DIR, 'schema.sql');
+
+if (!fs.existsSync(SOURCE_DB_PATH)) {
+  console.error(`Source database not found at ${SOURCE_DB_PATH}`);
   process.exit(1);
 }
 
-const sourceDb = new DatabaseSync(KAGGLE_DB_PATH, { readOnly: true });
-
-const upsertCorps = db.prepare(`
-  INSERT INTO corps (id, name, division) VALUES (?, ?, ?)
-  ON CONFLICT(id) DO UPDATE SET name=excluded.name, division=excluded.division
-`);
-
-const upsertEvent = db.prepare(`
-  INSERT INTO events (id, season, name, event_date, location) VALUES (?, ?, ?, ?, ?)
-  ON CONFLICT(id) DO UPDATE SET name=excluded.name, event_date=excluded.event_date, location=excluded.location
-`);
-
-const upsertPerf = db.prepare(`
-  INSERT INTO performances (event_id, corps_id, rank, total_score, general_effect, visual, music)
-  VALUES (?, ?, ?, ?, ?, ?, ?)
-  ON CONFLICT(event_id, corps_id) DO UPDATE SET
-    rank=excluded.rank,
-    total_score=excluded.total_score,
-    general_effect=excluded.general_effect,
-    visual=excluded.visual,
-    music=excluded.music
-`);
-
-function ingestFromKaggle() {
-  const rows = sourceDb
-    .prepare(`
-      SELECT
-        cs.competition_slug AS event_id,
-        COALESCE(comp.season, 0) AS season,
-        COALESCE(comp.event_name, cs.competition_slug) AS event_name,
-        COALESCE(comp.date, '') AS event_date,
-        COALESCE(comp.location, '') AS location,
-        cs.corps_key AS corps_key,
-        COALESCE(cs.corps_name, c.name, cs.corps_key) AS corps_name,
-        COALESCE(cs.division_name, c.division_name, 'World Class') AS division_name,
-        cs.rank AS rank,
-        cs.total_score AS total_score,
-        (
-          SELECT MAX(cat.score)
-          FROM category_scores cat
-          WHERE cat.competition_slug = cs.competition_slug
-            AND cat.corps_key = cs.corps_key
-            AND LOWER(cat.category_name) LIKE '%general effect%'
-        ) AS general_effect,
-        (
-          SELECT MAX(cat.score)
-          FROM category_scores cat
-          WHERE cat.competition_slug = cs.competition_slug
-            AND cat.corps_key = cs.corps_key
-            AND LOWER(cat.category_name) LIKE '%visual%'
-        ) AS visual,
-        (
-          SELECT MAX(cat.score)
-          FROM category_scores cat
-          WHERE cat.competition_slug = cs.competition_slug
-            AND cat.corps_key = cs.corps_key
-            AND (
-              LOWER(cat.category_name) LIKE '%music%'
-              OR LOWER(cat.category_name) LIKE '%brass%'
-              OR LOWER(cat.category_name) LIKE '%percussion%'
-            )
-        ) AS music
-      FROM corps_scores cs
-      LEFT JOIN competitions comp ON cs.competition_slug = comp.slug
-      LEFT JOIN corps c ON cs.corps_key = c.corps_key
-      WHERE cs.total_score IS NOT NULL
-    `)
-    .all();
-
-  console.log(`Found ${rows.length} score rows. Importing into dci.db...`);
-
-  db.exec('BEGIN');
-  try {
-    let imported = 0;
-    for (const r of rows) {
-      let season = parseInt(r.season, 10) || 0;
-      if (!season && r.event_date) {
-        const match = String(r.event_date).match(/\b(19|20)\d{2}\b/);
-        if (match) season = parseInt(match[0], 10);
-      }
-
-      const eventId = String(r.event_id);
-      const corpsId = String(r.corps_key);
-
-      upsertEvent.run(
-        eventId,
-        season,
-        String(r.event_name),
-        String(r.event_date),
-        String(r.location)
-      );
-
-      upsertCorps.run(
-        corpsId,
-        String(r.corps_name),
-        String(r.division_name)
-      );
-
-      upsertPerf.run(
-        eventId,
-        corpsId,
-        r.rank != null ? parseInt(r.rank, 10) : null,
-        parseFloat(r.total_score) || 0,
-        r.general_effect != null ? parseFloat(r.general_effect) : null,
-        r.visual != null ? parseFloat(r.visual) : null,
-        r.music != null ? parseFloat(r.music) : null
-      );
-
-      imported++;
-    }
-    db.exec('COMMIT');
-    console.log(`Successfully imported ${imported} performances into dci.db!`);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+for (const suffix of ['', '-shm', '-wal']) {
+  const filePath = `${TARGET_DB_PATH}${suffix}`;
+  if (fs.existsSync(filePath)) {
+    fs.unlinkSync(filePath);
   }
 }
 
-ingestFromKaggle();
+const sourceDb = new DatabaseSync(SOURCE_DB_PATH, { readOnly: true });
+const targetDb = new DatabaseSync(TARGET_DB_PATH);
+
+const schemaSql = fs.readFileSync(SCHEMA_PATH, 'utf8');
+targetDb.exec(schemaSql);
+
+const sourceCompetitions = sourceDb
+  .prepare(`
+    SELECT slug, season, event_name, location, date
+    FROM competitions
+    WHERE slug IS NOT NULL AND season IS NOT NULL AND event_name IS NOT NULL
+  `)
+  .all();
+
+const sourceCorps = sourceDb
+  .prepare(`
+    SELECT corps_key, name, division_name
+    FROM corps
+    WHERE corps_key IS NOT NULL AND name IS NOT NULL
+  `)
+  .all();
+
+const sourceCorpsScores = sourceDb
+  .prepare(`
+    SELECT competition_slug, corps_key, round, rank, total_score, subtotal_score
+    FROM corps_scores
+  `)
+  .all();
+
+const judgesRows = sourceDb
+  .prepare(`
+    SELECT judge_id, first_name, last_name, display_name
+    FROM judges
+  `)
+  .all();
+
+const judgeNameById = new Map();
+for (const j of judgesRows) {
+  const fullName = [j.first_name, j.last_name].map((s) => (s || '').trim()).filter(Boolean).join(' ');
+  const resolved = (j.display_name || '').trim() || fullName || j.judge_id;
+  judgeNameById.set(j.judge_id, resolved);
+}
+
+const sourceJudgeScores = sourceDb
+  .prepare(`
+    SELECT competition_slug, corps_key, caption_name, normalized_caption_name, judge_id, score, rank
+    FROM judge_scores
+    WHERE caption_name IS NOT NULL AND TRIM(caption_name) != ''
+  `)
+  .all();
+
+const insertCompetition = targetDb.prepare(`
+  INSERT OR IGNORE INTO competitions (slug, season, event_name, location, date)
+  VALUES (?, ?, ?, ?, ?)
+`);
+
+const insertCorps = targetDb.prepare(`
+  INSERT OR IGNORE INTO corps (corps_key, name, division_name)
+  VALUES (?, ?, ?)
+`);
+
+const insertPerformance = targetDb.prepare(`
+  INSERT OR IGNORE INTO performances (competition_slug, corps_key, round, rank, total_score, subtotal_score)
+  VALUES (?, ?, ?, ?, ?, ?)
+`);
+
+const selectPerformanceId = targetDb.prepare(`
+  SELECT id FROM performances WHERE competition_slug = ? AND corps_key = ?
+`);
+
+const insertCaptionScore = targetDb.prepare(`
+  INSERT OR IGNORE INTO caption_scores (performance_id, caption_name, caption_code, judge_name, score, rank)
+  VALUES (?, ?, ?, ?, ?, ?)
+`);
+
+targetDb.exec('BEGIN');
+try {
+  for (const c of sourceCompetitions) {
+    insertCompetition.run(c.slug, String(c.season).trim(), c.event_name.trim(), c.location || null, c.date || '');
+  }
+
+  for (const corpsRow of sourceCorps) {
+    insertCorps.run(corpsRow.corps_key, corpsRow.name.trim(), corpsRow.division_name || null);
+  }
+
+  const perfIdByKey = new Map();
+  for (const ps of sourceCorpsScores) {
+    insertPerformance.run(
+      ps.competition_slug,
+      ps.corps_key,
+      ps.round || null,
+      ps.rank ?? null,
+      ps.total_score ?? null,
+      ps.subtotal_score ?? null
+    );
+    const found = selectPerformanceId.get(ps.competition_slug, ps.corps_key);
+    if (found) {
+      perfIdByKey.set(`${ps.competition_slug}::${ps.corps_key}`, found.id);
+    }
+  }
+
+  let captionInserted = 0;
+  for (const js of sourceJudgeScores) {
+    const perfId = perfIdByKey.get(`${js.competition_slug}::${js.corps_key}`);
+    if (!perfId) continue;
+
+    const captionName = js.caption_name.trim();
+    const captionCode = (js.normalized_caption_name || '').trim() || null;
+    const judgeName = judgeNameById.get(js.judge_id) || js.judge_id || 'Unknown Judge';
+
+    insertCaptionScore.run(
+      perfId,
+      captionName,
+      captionCode,
+      judgeName,
+      js.score ?? null,
+      js.rank ?? null
+    );
+    captionInserted += 1;
+  }
+
+  targetDb.exec('COMMIT');
+  console.log(
+    `Ingestion complete: ${sourceCompetitions.length} competitions, ${sourceCorps.length} corps, ${perfIdByKey.size} performances, ${captionInserted} caption judge rows.`
+  );
+} catch (err) {
+  targetDb.exec('ROLLBACK');
+  console.error('Ingestion failed:', err);
+  process.exit(1);
+} finally {
+  sourceDb.close();
+  targetDb.close();
+}
