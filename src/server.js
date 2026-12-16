@@ -34,27 +34,57 @@ function buildInClause(columnSql, values, conditions, params) {
 app.get('/api/filters', (req, res) => {
   try {
     const years = db
-      .prepare('SELECT DISTINCT season FROM competitions WHERE season IS NOT NULL ORDER BY season DESC')
+      .prepare(`
+        SELECT DISTINCT comp.season
+        FROM competitions comp
+        INNER JOIN performances p ON p.competition_slug = comp.slug
+        WHERE comp.season IS NOT NULL AND TRIM(comp.season) != ''
+        ORDER BY comp.season DESC
+      `)
       .all()
       .map((r) => r.season);
 
     const corps = db
-      .prepare('SELECT DISTINCT name FROM corps WHERE name IS NOT NULL ORDER BY name ASC')
+      .prepare(`
+        SELECT DISTINCT co.name
+        FROM corps co
+        INNER JOIN performances p ON p.corps_key = co.corps_key
+        WHERE co.name IS NOT NULL AND TRIM(co.name) != ''
+        ORDER BY co.name ASC
+      `)
       .all()
       .map((r) => r.name);
 
     const tournaments = db
-      .prepare('SELECT DISTINCT event_name FROM competitions WHERE event_name IS NOT NULL ORDER BY event_name ASC')
+      .prepare(`
+        SELECT DISTINCT comp.event_name
+        FROM competitions comp
+        INNER JOIN performances p ON p.competition_slug = comp.slug
+        WHERE comp.event_name IS NOT NULL AND TRIM(comp.event_name) != ''
+        ORDER BY comp.event_name ASC
+      `)
       .all()
       .map((r) => r.event_name);
 
     const captions = db
-      .prepare('SELECT DISTINCT caption_name FROM caption_scores WHERE caption_name IS NOT NULL ORDER BY caption_name ASC')
+      .prepare(`
+        SELECT DISTINCT caption_name
+        FROM caption_scores
+        WHERE caption_name IS NOT NULL AND TRIM(caption_name) != ''
+        ORDER BY caption_name ASC
+      `)
       .all()
       .map((r) => r.caption_name);
 
     const judges = db
-      .prepare('SELECT DISTINCT judge_name FROM caption_scores WHERE judge_name IS NOT NULL ORDER BY judge_name ASC')
+      .prepare(`
+        SELECT DISTINCT judge_name
+        FROM caption_scores
+        WHERE judge_name IS NOT NULL
+          AND TRIM(judge_name) != ''
+          AND judge_name != 'Unknown Judge'
+        ORDER BY judge_name ASC
+      `)
       .all()
       .map((r) => r.judge_name);
 

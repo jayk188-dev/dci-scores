@@ -11,6 +11,15 @@ const SOURCE_DB_PATH = path.join(ROOT_DIR, 'data', 'kaggle_dci.db');
 const TARGET_DB_PATH = path.join(ROOT_DIR, 'dci.db');
 const SCHEMA_PATH = path.join(ROOT_DIR, 'schema.sql');
 
+const ALLOWED_DIVISIONS = new Set([
+  'World Class',
+  'Open Class',
+  'All Age Class',
+  'All-Age - Open Class',
+  'All-Age - A Class',
+  'International Class',
+]);
+
 if (!fs.existsSync(SOURCE_DB_PATH)) {
   console.error(`Source database not found at ${SOURCE_DB_PATH}`);
   process.exit(1);
@@ -29,6 +38,38 @@ const targetDb = new DatabaseSync(TARGET_DB_PATH);
 const schemaSql = fs.readFileSync(SCHEMA_PATH, 'utf8');
 targetDb.exec(schemaSql);
 
+function cleanJudgeName(rawName) {
+  const trimmed = (rawName || '').trim();
+  if (!trimmed) return null;
+  if (!/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/.test(trimmed)) return null;
+  const normalized = trimmed.toLowerCase().replace(/\./g, '');
+  if (['na', 'n/a', 'none', 'null', 'unknown', 'tbd'].includes(normalized)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function cleanCorpsName(rawName) {
+  const trimmed = (rawName || '').trim();
+  if (!trimmed) return null;
+
+  // Reject quoted show titles, year-prefixed items, or parenthetical performer/ensemble entries like "AJ Grover (Gold)"
+  if (/^["']/.test(trimmed)) return null;
+  if (/^\d{4}\b/.test(trimmed)) return null;
+  if (/\([^)]*\)\s*$/.test(trimmed)) return null;
+
+  // Reject soloists, small ensembles, and non-corps school/showband labels
+  if (
+    /\b(quintet|quartet|trio|duet|solo|ensemble|high school|showband|round-up band)\b/i.test(
+      trimmed
+    )
+  ) {
+    return null;
+  }
+
+  return trimmed;
+}
+
 const sourceCompetitions = sourceDb
   .prepare(`
     SELECT slug, season, event_name, location, date
@@ -37,20 +78,45 @@ const sourceCompetitions = sourceDb
   `)
   .all();
 
-const sourceCorps = sourceDb
+const rawCorpsRows = sourceDb
   .prepare(`
-    SELECT corps_key, name, division_name
-    FROM corps
-    WHERE corps_key IS NOT NULL AND name IS NOT NULL
+    SELECT
+      c.corps_key,
+      c.name,
+      COALESCE(NULLIF(TRIM(c.division_name), ''), NULLIF(TRIM(cs.division_name), '')) AS resolved_division
+    FROM corps c
+    INNER JOIN corps_scores cs ON cs.corps_key = c.corps_key
+    WHERE c.corps_key IS NOT NULL
+      AND c.name IS NOT NULL
+      AND TRIM(c.name) != ''
+      AND COALESCE(c.is_other_type, 0) = 0
   `)
   .all();
+
+const corpsByKey = new Map();
+for (const row of rawCorpsRows) {
+  const div = (row.resolved_division || '').trim();
+  if (!ALLOWED_DIVISIONS.has(div)) continue;
+
+  const cleanedName = cleanCorpsName(row.name);
+  if (!cleanedName) continue;
+
+  if (!corpsByKey.has(row.corps_key)) {
+    corpsByKey.set(row.corps_key, {
+      corps_key: row.corps_key,
+      name: cleanedName,
+      division_name: div,
+    });
+  }
+}
 
 const sourceCorpsScores = sourceDb
   .prepare(`
     SELECT competition_slug, corps_key, round, rank, total_score, subtotal_score
     FROM corps_scores
   `)
-  .all();
+  .all()
+  .filter((ps) => corpsByKey.has(ps.corps_key));
 
 const judgesRows = sourceDb
   .prepare(`
@@ -61,8 +127,14 @@ const judgesRows = sourceDb
 
 const judgeNameById = new Map();
 for (const j of judgesRows) {
-  const fullName = [j.first_name, j.last_name].map((s) => (s || '').trim()).filter(Boolean).join(' ');
-  const resolved = (j.display_name || '').trim() || fullName || j.judge_id;
+  const fullName = [j.first_name, j.last_name]
+    .map((s) => (s || '').trim())
+    .filter(Boolean)
+    .join(' ');
+  const resolved =
+    cleanJudgeName(j.display_name) ||
+    cleanJudgeName(fullName) ||
+    'Unknown Judge';
   judgeNameById.set(j.judge_id, resolved);
 }
 
@@ -104,8 +176,8 @@ try {
     insertCompetition.run(c.slug, String(c.season).trim(), c.event_name.trim(), c.location || null, c.date || '');
   }
 
-  for (const corpsRow of sourceCorps) {
-    insertCorps.run(corpsRow.corps_key, corpsRow.name.trim(), corpsRow.division_name || null);
+  for (const corpsRow of corpsByKey.values()) {
+    insertCorps.run(corpsRow.corps_key, corpsRow.name, corpsRow.division_name);
   }
 
   const perfIdByKey = new Map();
@@ -131,7 +203,7 @@ try {
 
     const captionName = js.caption_name.trim();
     const captionCode = (js.normalized_caption_name || '').trim() || null;
-    const judgeName = judgeNameById.get(js.judge_id) || js.judge_id || 'Unknown Judge';
+    const judgeName = cleanJudgeName(judgeNameById.get(js.judge_id)) || 'Unknown Judge';
 
     insertCaptionScore.run(
       perfId,
@@ -146,7 +218,7 @@ try {
 
   targetDb.exec('COMMIT');
   console.log(
-    `Ingestion complete: ${sourceCompetitions.length} competitions, ${sourceCorps.length} corps, ${perfIdByKey.size} performances, ${captionInserted} caption judge rows.`
+    `Ingestion complete: ${sourceCompetitions.length} competitions, ${corpsByKey.size} corps, ${perfIdByKey.size} performances, ${captionInserted} caption judge rows.`
   );
 } catch (err) {
   targetDb.exec('ROLLBACK');
