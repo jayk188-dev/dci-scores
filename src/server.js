@@ -14,10 +14,12 @@ const db = new DatabaseSync(DB_PATH, { readOnly: true });
 
 app.use(express.static(path.resolve(__dirname, '..', 'public')));
 
+const CLEAN_EVENT_NAME_SQL = "LTRIM(TRIM(comp.event_name), '''')";
+
 const SORT_COLUMNS = {
   year: 'CAST(comp.season AS INTEGER)',
   date: 'comp.date',
-  tournament: 'comp.event_name',
+  tournament: CLEAN_EVENT_NAME_SQL,
   corps_name: 'co.name',
   division_name: 'co.division_name',
   round: 'p.round',
@@ -72,11 +74,11 @@ app.get('/api/filters', (req, res) => {
 
     const tournaments = db
       .prepare(`
-        SELECT DISTINCT comp.event_name
+        SELECT DISTINCT ${CLEAN_EVENT_NAME_SQL} AS event_name
         FROM competitions comp
         INNER JOIN performances p ON p.competition_slug = comp.slug
         WHERE comp.event_name IS NOT NULL AND TRIM(comp.event_name) != ''
-        ORDER BY comp.event_name ASC
+        ORDER BY event_name ASC
       `)
       .all()
       .map((r) => r.event_name);
@@ -110,6 +112,57 @@ app.get('/api/filters', (req, res) => {
   }
 });
 
+app.get('/api/search-suggestions', (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    if (q.length < 1) {
+      return res.json({ suggestions: [] });
+    }
+
+    const like = `%${q}%`;
+
+    const suggestions = db
+      .prepare(`
+        SELECT kind, value, COUNT(*) AS hits
+        FROM (
+          SELECT 'Tournament' AS kind, ${CLEAN_EVENT_NAME_SQL} AS value
+          FROM competitions comp
+          INNER JOIN performances p ON p.competition_slug = comp.slug
+          WHERE ${CLEAN_EVENT_NAME_SQL} LIKE ?
+
+          UNION ALL
+
+          SELECT 'Corps' AS kind, co.name AS value
+          FROM corps co
+          INNER JOIN performances p ON p.corps_key = co.corps_key
+          WHERE co.name LIKE ?
+
+          UNION ALL
+
+          SELECT 'Caption' AS kind, cs.caption_name AS value
+          FROM caption_scores cs
+          WHERE cs.caption_name LIKE ?
+
+          UNION ALL
+
+          SELECT 'Judge' AS kind, cs.judge_name AS value
+          FROM caption_scores cs
+          WHERE cs.judge_name LIKE ?
+            AND cs.judge_name != 'Unknown Judge'
+        )
+        GROUP BY kind, value
+        ORDER BY hits DESC, value ASC
+        LIMIT 12
+      `)
+      .all(like, like, like, like);
+
+    res.json({ suggestions });
+  } catch (err) {
+    console.error('Error fetching search suggestions:', err);
+    res.status(500).json({ error: 'Failed to load search suggestions' });
+  }
+});
+
 app.get('/api/scores', (req, res) => {
   try {
     const years = parseListParam(req.query.years);
@@ -117,17 +170,31 @@ app.get('/api/scores', (req, res) => {
     const tournaments = parseListParam(req.query.tournaments);
     const captions = parseListParam(req.query.captions);
     const judgesList = parseListParam(req.query.judges);
+    const searchTerms = parseListParam(req.query.searches);
 
-    const hasCaptionOrJudgeFilter = captions.length > 0 || judgesList.length > 0;
+    const hasCaptionOrJudgeFilter =
+      captions.length > 0 || judgesList.length > 0 || searchTerms.length > 0;
 
     const conditions = [];
     const params = [];
 
     buildInClause('comp.season', years, conditions, params);
     buildInClause('co.name', corpsList, conditions, params);
-    buildInClause('comp.event_name', tournaments, conditions, params);
+    buildInClause(CLEAN_EVENT_NAME_SQL, tournaments, conditions, params);
     buildInClause('cs.caption_name', captions, conditions, params);
     buildInClause('cs.judge_name', judgesList, conditions, params);
+
+    for (const term of searchTerms) {
+      const like = `%${term}%`;
+      conditions.push(`(
+        ${CLEAN_EVENT_NAME_SQL} LIKE ?
+        OR co.name LIKE ?
+        OR co.division_name LIKE ?
+        OR cs.caption_name LIKE ?
+        OR cs.judge_name LIKE ?
+      )`);
+      params.push(like, like, like, like, like);
+    }
 
     const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 100, 1), 1000);
@@ -165,7 +232,7 @@ app.get('/api/scores', (req, res) => {
       ? `
         SELECT
           comp.season AS year,
-          comp.event_name AS tournament,
+          ${CLEAN_EVENT_NAME_SQL} AS tournament,
           comp.date,
           co.name AS corps_name,
           co.division_name,
@@ -184,7 +251,7 @@ app.get('/api/scores', (req, res) => {
       : `
         SELECT
           comp.season AS year,
-          comp.event_name AS tournament,
+          ${CLEAN_EVENT_NAME_SQL} AS tournament,
           comp.date,
           co.name AS corps_name,
           co.division_name,

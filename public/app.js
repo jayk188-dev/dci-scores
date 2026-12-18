@@ -6,13 +6,19 @@ const DIMENSIONS = [
   { key: 'judges', label: 'Judges' },
 ];
 
+const SUGGESTION_KIND_TO_DIMENSION = {
+  Tournament: 'tournaments',
+  Corps: 'corps',
+  Caption: 'captions',
+  Judge: 'judges',
+};
+
 const COLUMNS_OVERALL = [
   { key: 'year', label: 'Year', type: 'number' },
   { key: 'date', label: 'Date', type: 'date' },
   { key: 'tournament', label: 'Tournament', type: 'string' },
   { key: 'corps_name', label: 'Corps', type: 'string' },
   { key: 'division_name', label: 'Division', type: 'string' },
-  { key: 'round', label: 'Round', type: 'string' },
   { key: 'total_score', label: 'Total Score', type: 'number', numericClass: true },
   { key: 'overall_rank', label: 'Rank', type: 'number', numericClass: true },
 ];
@@ -44,6 +50,7 @@ const state = {
     tournaments: new Set(),
     captions: new Set(),
     judges: new Set(),
+    searches: new Set(),
   },
   search: {
     years: '',
@@ -51,6 +58,7 @@ const state = {
     tournaments: '',
     captions: '',
     judges: '',
+    searches: '',
   },
   limit: 100,
   page: 1,
@@ -72,12 +80,19 @@ const clearAllBtnEl = document.getElementById('clearAllBtn');
 const tableHeadEl = document.getElementById('tableHead');
 const tableBodyEl = document.getElementById('tableBody');
 
-const pageRangeTextEl = document.getElementById('pageRangeText');
-const pageInfoTextEl = document.getElementById('pageInfoText');
-const firstPageBtnEl = document.getElementById('firstPageBtn');
-const prevPageBtnEl = document.getElementById('prevPageBtn');
-const nextPageBtnEl = document.getElementById('nextPageBtn');
-const lastPageBtnEl = document.getElementById('lastPageBtn');
+const searchFormEl = document.getElementById('searchForm');
+const globalSearchInputEl = document.getElementById('globalSearchInput');
+const clearSearchBtnEl = document.getElementById('clearSearchBtn');
+const searchDropdownEl = document.getElementById('searchDropdown');
+
+const pageRangeTextEls = [...document.querySelectorAll('.page-range-text')];
+const pageInfoTextEls = [...document.querySelectorAll('.page-info-text')];
+const firstPageBtnEls = [...document.querySelectorAll('.first-page-btn')];
+const prevPageBtnEls = [...document.querySelectorAll('.prev-page-btn')];
+const nextPageBtnEls = [...document.querySelectorAll('.next-page-btn')];
+const lastPageBtnEls = [...document.querySelectorAll('.last-page-btn')];
+
+let suggestionTimer = null;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -106,18 +121,25 @@ function updatePaginationUI() {
   const start = state.total === 0 ? 0 : (state.page - 1) * state.limit + 1;
   const end = state.total === 0 ? 0 : Math.min(state.page * state.limit, state.total);
 
-  pageRangeTextEl.textContent =
+  const rangeText =
     state.total === 0
       ? 'Showing 0 results'
       : `Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${state.total.toLocaleString()}`;
-  pageInfoTextEl.textContent = `Page ${state.page} of ${state.totalPages}`;
+  const infoText = `Page ${state.page} of ${state.totalPages}`;
+
+  for (const el of pageRangeTextEls) {
+    el.textContent = rangeText;
+  }
+  for (const el of pageInfoTextEls) {
+    el.textContent = infoText;
+  }
 
   const atFirst = state.page <= 1;
   const atLast = state.page >= state.totalPages;
-  firstPageBtnEl.disabled = atFirst;
-  prevPageBtnEl.disabled = atFirst;
-  nextPageBtnEl.disabled = atLast;
-  lastPageBtnEl.disabled = atLast;
+  for (const btn of firstPageBtnEls) btn.disabled = atFirst;
+  for (const btn of prevPageBtnEls) btn.disabled = atFirst;
+  for (const btn of nextPageBtnEls) btn.disabled = atLast;
+  for (const btn of lastPageBtnEls) btn.disabled = atLast;
 }
 
 function goToPage(nextPage) {
@@ -125,6 +147,93 @@ function goToPage(nextPage) {
   if (clamped === state.page) return;
   state.page = clamped;
   fetchScores();
+}
+
+function closeSearchDropdown() {
+  searchDropdownEl.classList.remove('open');
+}
+
+function addSearchFilter(rawTerm) {
+  const term = String(rawTerm || '').trim();
+  if (!term) return;
+  state.selected.searches.add(term);
+  state.page = 1;
+  globalSearchInputEl.value = '';
+  clearSearchBtnEl.hidden = true;
+  closeSearchDropdown();
+  renderActivePills();
+  fetchScores();
+}
+
+function selectSearchSuggestion(kind, rawValue) {
+  const value = String(rawValue || '').trim();
+  if (!value) return;
+
+  const dim = SUGGESTION_KIND_TO_DIMENSION[kind];
+  globalSearchInputEl.value = '';
+  clearSearchBtnEl.hidden = true;
+  closeSearchDropdown();
+
+  if (!dim) {
+    addSearchFilter(value);
+    return;
+  }
+
+  state.selected[dim].add(value);
+  state.page = 1;
+  updateDimensionUI(dim);
+  renderActivePills();
+  fetchScores();
+}
+
+function renderSearchSuggestions(suggestions) {
+  if (!suggestions.length) {
+    searchDropdownEl.innerHTML = `<div class="dropdown-empty">No matching items</div>`;
+    searchDropdownEl.classList.add('open');
+    return;
+  }
+
+  searchDropdownEl.innerHTML = suggestions
+    .map(
+      (item) => `
+        <button
+          type="button"
+          class="search-suggestion"
+          data-kind="${escapeHtml(item.kind)}"
+          data-value="${escapeHtml(item.value)}"
+        >
+          <span>${escapeHtml(item.value)}</span>
+          <span class="search-kind">${escapeHtml(item.kind)}</span>
+        </button>
+      `
+    )
+    .join('');
+
+  searchDropdownEl.querySelectorAll('.search-suggestion').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectSearchSuggestion(btn.dataset.kind || '', btn.dataset.value || '');
+    });
+  });
+
+  searchDropdownEl.classList.add('open');
+}
+
+async function fetchSearchSuggestions(rawQuery) {
+  const q = rawQuery.trim();
+  if (!q) {
+    closeSearchDropdown();
+    return;
+  }
+
+  try {
+    const res = await fetch(`/api/search-suggestions?q=${encodeURIComponent(q)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (globalSearchInputEl.value.trim() !== q) return;
+    renderSearchSuggestions(data.suggestions || []);
+  } catch (err) {
+    console.error('Failed to fetch suggestions:', err);
+  }
 }
 
 function buildDropdowns() {
@@ -136,12 +245,21 @@ function buildDropdowns() {
       </button>
       <div class="dropdown-panel">
         <div class="dropdown-search-wrap">
-          <input
-            type="search"
-            class="dropdown-search"
-            placeholder="Filter ${label.toLowerCase()}..."
-            data-search="${key}"
-          />
+          <div class="dropdown-search-box">
+            <input
+              type="search"
+              class="dropdown-search"
+              placeholder="Filter ${label.toLowerCase()}..."
+              data-search="${key}"
+            />
+            <button
+              type="button"
+              class="dropdown-search-clear"
+              data-search-clear="${key}"
+              aria-label="Clear ${label.toLowerCase()} search"
+              title="Clear search"
+            >&times;</button>
+          </div>
           <button type="button" class="dropdown-clear-one" data-clear-one="${key}">Clear</button>
         </div>
         <div class="dropdown-list" data-list="${key}"></div>
@@ -173,6 +291,19 @@ function buildDropdowns() {
     input.addEventListener('input', (e) => {
       const dim = e.target.dataset.search;
       state.search[dim] = e.target.value.trim().toLowerCase();
+      renderDropdownList(dim);
+    });
+  });
+
+  filterBarEl.querySelectorAll('.dropdown-search-clear').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const dim = btn.dataset.searchClear;
+      const input = filterBarEl.querySelector(`[data-search="${dim}"]`);
+      if (input) {
+        input.value = '';
+        input.focus();
+      }
+      state.search[dim] = '';
       renderDropdownList(dim);
     });
   });
@@ -214,25 +345,20 @@ function renderDropdownList(dim) {
     return;
   }
 
-  const visible = filtered.slice(0, 200);
   const selectedSet = state.selected[dim];
 
-  listEl.innerHTML =
-    visible
-      .map((opt) => {
-        const strVal = String(opt);
-        const checked = selectedSet.has(strVal) ? 'checked' : '';
-        return `
-          <label class="dropdown-item">
-            <input type="checkbox" value="${escapeHtml(strVal)}" ${checked} />
-            <span>${escapeHtml(strVal)}</span>
-          </label>
-        `;
-      })
-      .join('') +
-    (filtered.length > 200
-      ? `<div class="dropdown-empty">Showing first 200 of ${filtered.length} — type to narrow</div>`
-      : '');
+  listEl.innerHTML = filtered
+    .map((opt) => {
+      const strVal = String(opt);
+      const checked = selectedSet.has(strVal) ? 'checked' : '';
+      return `
+        <label class="dropdown-item">
+          <input type="checkbox" value="${escapeHtml(strVal)}" ${checked} />
+          <span>${escapeHtml(strVal)}</span>
+        </label>
+      `;
+    })
+    .join('');
 
   listEl.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
     checkbox.addEventListener('change', (e) => {
@@ -277,6 +403,15 @@ function renderActivePills() {
     }
   }
 
+  for (const term of state.selected.searches) {
+    pills.push(`
+      <span class="pill">
+        <strong>Search:</strong> ${escapeHtml(term)}
+        <button type="button" aria-label="Remove search ${escapeHtml(term)}" data-remove-search="${escapeHtml(term)}">&times;</button>
+      </span>
+    `);
+  }
+
   activePillsEl.innerHTML = pills.join('');
 
   activePillsEl.querySelectorAll('button[data-remove-dim]').forEach((btn) => {
@@ -286,6 +421,16 @@ function renderActivePills() {
       state.selected[dim].delete(val);
       state.page = 1;
       updateDimensionUI(dim);
+      renderActivePills();
+      fetchScores();
+    });
+  });
+
+  activePillsEl.querySelectorAll('button[data-remove-search]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const term = btn.dataset.removeSearch;
+      state.selected.searches.delete(term);
+      state.page = 1;
       renderActivePills();
       fetchScores();
     });
@@ -369,7 +514,6 @@ function renderTable() {
           <td>${escapeHtml(r.tournament)}</td>
           <td>${escapeHtml(r.corps_name)}</td>
           <td>${escapeHtml(r.division_name || '—')}</td>
-          <td>${escapeHtml(r.round || '—')}</td>
           <td class="num">${formatScore(r.total_score)}</td>
           <td class="num">${r.overall_rank ?? '—'}</td>
         </tr>
@@ -391,9 +535,14 @@ async function fetchScores() {
   params.set('page', String(state.page));
   params.set('sortBy', state.sort.key);
   params.set('sortDir', state.sort.dir);
+  if (state.selected.searches.size) {
+    params.set('searches', [...state.selected.searches].join(','));
+  }
 
   state.showCaptionColumns =
-    state.selected.captions.size > 0 || state.selected.judges.size > 0;
+    state.selected.captions.size > 0 ||
+    state.selected.judges.size > 0 ||
+    state.selected.searches.size > 0;
 
   statusTextEl.textContent = 'Querying...';
 
@@ -419,16 +568,44 @@ async function fetchScores() {
 async function init() {
   buildDropdowns();
 
+  globalSearchInputEl.addEventListener('input', (e) => {
+    const val = e.target.value;
+    clearSearchBtnEl.hidden = val.trim().length === 0;
+    clearTimeout(suggestionTimer);
+    if (!val.trim()) {
+      closeSearchDropdown();
+      return;
+    }
+    suggestionTimer = setTimeout(() => fetchSearchSuggestions(val), 150);
+  });
+
+  searchFormEl.addEventListener('submit', (e) => {
+    e.preventDefault();
+    addSearchFilter(globalSearchInputEl.value);
+  });
+
+  clearSearchBtnEl.addEventListener('click', () => {
+    globalSearchInputEl.value = '';
+    clearSearchBtnEl.hidden = true;
+    closeSearchDropdown();
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#searchWrap')) {
+      closeSearchDropdown();
+    }
+  });
+
   limitSelectEl.addEventListener('change', (e) => {
     state.limit = Number.parseInt(e.target.value, 10) || 100;
     state.page = 1;
     fetchScores();
   });
 
-  firstPageBtnEl.addEventListener('click', () => goToPage(1));
-  prevPageBtnEl.addEventListener('click', () => goToPage(state.page - 1));
-  nextPageBtnEl.addEventListener('click', () => goToPage(state.page + 1));
-  lastPageBtnEl.addEventListener('click', () => goToPage(state.totalPages));
+  for (const btn of firstPageBtnEls) btn.addEventListener('click', () => goToPage(1));
+  for (const btn of prevPageBtnEls) btn.addEventListener('click', () => goToPage(state.page - 1));
+  for (const btn of nextPageBtnEls) btn.addEventListener('click', () => goToPage(state.page + 1));
+  for (const btn of lastPageBtnEls) btn.addEventListener('click', () => goToPage(state.totalPages));
 
   clearAllBtnEl.addEventListener('click', () => {
     for (const { key } of DIMENSIONS) {
@@ -438,6 +615,11 @@ async function init() {
       if (input) input.value = '';
       updateDimensionUI(key);
     }
+    state.selected.searches.clear();
+    state.search.searches = '';
+    globalSearchInputEl.value = '';
+    clearSearchBtnEl.hidden = true;
+    closeSearchDropdown();
     state.page = 1;
     renderActivePills();
     fetchScores();

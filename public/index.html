@@ -16,7 +16,7 @@
       --accent-bg: rgba(56, 189, 248, 0.14);
     }
 
-    * {
+    *, *::before, *::after {
       box-sizing: border-box;
     }
 
@@ -38,8 +38,8 @@
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
-      align-items: flex-end;
-      gap: 12px;
+      align-items: center;
+      gap: 16px;
       margin-bottom: 20px;
     }
 
@@ -53,6 +53,111 @@
       margin: 4px 0 0;
       color: var(--muted);
       font-size: 0.92rem;
+    }
+
+    .search-wrap {
+      position: relative;
+      width: min(440px, 100%);
+    }
+
+    .search-form {
+      display: flex;
+      gap: 8px;
+    }
+
+    .search-input {
+      flex: 1;
+      min-width: 0;
+      padding: 9px 12px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.92rem;
+    }
+
+    .search-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .search-btn,
+    .search-clear-btn {
+      padding: 9px 14px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.88rem;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+    }
+
+    .search-btn {
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .search-btn:hover,
+    .search-clear-btn:hover {
+      background: var(--surface-hover);
+      border-color: var(--accent);
+      color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-bg), 0 0 10px rgba(56, 189, 248, 0.35);
+    }
+
+    .search-dropdown {
+      display: none;
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+      z-index: 60;
+      max-height: 320px;
+      overflow-y: auto;
+    }
+
+    .search-dropdown.open {
+      display: block;
+    }
+
+    .search-suggestion {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      background: transparent;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      color: var(--text);
+      text-align: left;
+      font-size: 0.88rem;
+      cursor: pointer;
+    }
+
+    .search-suggestion:last-child {
+      border-bottom: none;
+    }
+
+    .search-suggestion:hover {
+      background: var(--surface-hover);
+    }
+
+    .search-kind {
+      font-size: 0.74rem;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--accent-bg);
+      color: var(--accent);
+      white-space: nowrap;
     }
 
     .controls-row {
@@ -128,12 +233,21 @@
       padding: 8px;
       border-bottom: 1px solid var(--border);
       display: flex;
+      align-items: center;
       gap: 6px;
+    }
+
+    .dropdown-search-box {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
     }
 
     .dropdown-search {
       width: 100%;
-      padding: 7px 10px;
+      padding: 7px 28px 7px 10px;
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
@@ -141,13 +255,44 @@
       font-size: 0.88rem;
     }
 
+    .dropdown-search::-webkit-search-cancel-button {
+      -webkit-appearance: none;
+      appearance: none;
+    }
+
     .dropdown-search:focus {
       outline: none;
       border-color: var(--accent);
     }
 
+    .dropdown-search-clear {
+      position: absolute;
+      right: 5px;
+      width: 20px;
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 5px;
+      font-size: 0.95rem;
+      line-height: 1;
+      cursor: pointer;
+      transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .dropdown-search-clear:hover {
+      color: var(--accent);
+      background: var(--accent-bg);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-bg), 0 0 10px rgba(56, 189, 248, 0.45);
+    }
+
     .dropdown-clear-one {
       padding: 0 8px;
+      height: 32px;
       background: transparent;
       color: var(--muted);
       border: 1px solid var(--border);
@@ -155,11 +300,14 @@
       font-size: 0.78rem;
       cursor: pointer;
       white-space: nowrap;
+      transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
     }
 
     .dropdown-clear-one:hover {
-      color: var(--text);
-      border-color: var(--muted);
+      color: var(--accent);
+      background: var(--accent-bg);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-bg), 0 0 10px rgba(56, 189, 248, 0.35);
     }
 
     .dropdown-list {
@@ -260,10 +408,14 @@
       border-radius: 6px;
       font-size: 0.85rem;
       cursor: pointer;
+      transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
     }
 
     button.clear-all-btn:hover {
+      color: var(--accent);
+      background: var(--accent-bg);
       border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-bg), 0 0 10px rgba(56, 189, 248, 0.35);
     }
 
     .table-wrap {
@@ -351,6 +503,7 @@
       text-align: center;
       color: var(--muted);
     }
+
     .pagination-bar {
       display: flex;
       flex-wrap: wrap;
@@ -360,6 +513,11 @@
       margin-top: 14px;
       color: var(--muted);
       font-size: 0.88rem;
+    }
+
+    .pagination-bar--top {
+      margin-top: 0;
+      margin-bottom: 12px;
     }
 
     .pagination-controls {
@@ -396,6 +554,21 @@
         <h1>DCI Scores Explorer</h1>
         <p class="subtitle">Filter simultaneously across seasons, corps, tournaments, captions, and judges</p>
       </div>
+
+      <div class="search-wrap" id="searchWrap">
+        <form class="search-form" id="searchForm" autocomplete="off">
+          <input
+            type="search"
+            id="globalSearchInput"
+            class="search-input"
+            placeholder=""
+            aria-label="Search scores"
+          />
+          <button type="submit" class="search-btn">Search</button>
+          <button type="button" class="search-clear-btn" id="clearSearchBtn" hidden>Clear</button>
+        </form>
+        <div class="search-dropdown" id="searchDropdown" role="listbox" aria-label="Search suggestions"></div>
+      </div>
     </header>
 
     <section class="controls-row" id="filterBar" aria-label="Score filters"></section>
@@ -407,15 +580,26 @@
         <label class="status-text" for="limitSelect">
           Per page:
           <select id="limitSelect" class="limit-select">
-          <option value="25">25</option>
-          <option value="50">50</option>
-          <option value="100" selected>100</option>
-          <option value="250">250</option>
-          <option value="500">500</option>
-          <option value="1000">1000</option>
-        </select>
+            <option value="25">25</option>
+            <option value="50">50</option>
+            <option value="100" selected>100</option>
+            <option value="250">250</option>
+            <option value="500">500</option>
+            <option value="1000">1000</option>
+          </select>
         </label>
         <button type="button" class="clear-all-btn" id="clearAllBtn">Clear All</button>
+      </div>
+    </section>
+
+    <section class="pagination-bar pagination-bar--top" aria-label="Top table pagination">
+      <span class="page-range-text">Showing 0 results</span>
+      <div class="pagination-controls">
+        <button type="button" class="page-btn first-page-btn" disabled>&laquo; First</button>
+        <button type="button" class="page-btn prev-page-btn" disabled>&lsaquo; Prev</button>
+        <span class="page-info-text">Page 1 of 1</span>
+        <button type="button" class="page-btn next-page-btn" disabled>Next &rsaquo;</button>
+        <button type="button" class="page-btn last-page-btn" disabled>Last &raquo;</button>
       </div>
     </section>
 
@@ -427,18 +611,18 @@
         </tbody>
       </table>
     </section>
-  </div>
 
-  <section class="pagination-bar" id="paginationBar" aria-label="Table pagination">
-      <span id="pageRangeText">Showing 0 results</span>
+    <section class="pagination-bar pagination-bar--bottom" aria-label="Bottom table pagination">
+      <span class="page-range-text">Showing 0 results</span>
       <div class="pagination-controls">
-        <button type="button" class="page-btn" id="firstPageBtn" disabled>&laquo; First</button>
-        <button type="button" class="page-btn" id="prevPageBtn" disabled>&lsaquo; Prev</button>
-        <span id="pageInfoText">Page 1 of 1</span>
-        <button type="button" class="page-btn" id="nextPageBtn" disabled>Next &rsaquo;</button>
-        <button type="button" class="page-btn" id="lastPageBtn" disabled>Last &raquo;</button>
+        <button type="button" class="page-btn first-page-btn" disabled>&laquo; First</button>
+        <button type="button" class="page-btn prev-page-btn" disabled>&lsaquo; Prev</button>
+        <span class="page-info-text">Page 1 of 1</span>
+        <button type="button" class="page-btn next-page-btn" disabled>Next &rsaquo;</button>
+        <button type="button" class="page-btn last-page-btn" disabled>Last &raquo;</button>
       </div>
     </section>
+  </div>
 
   <script type="module" src="/app.js"></script>
 </body>
