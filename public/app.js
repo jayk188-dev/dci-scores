@@ -14,26 +14,26 @@ const SUGGESTION_KIND_TO_DIMENSION = {
 };
 
 const COLUMNS_OVERALL = [
-  { key: 'year', label: 'Year', type: 'number' },
-  { key: 'date', label: 'Date', type: 'date' },
-  { key: 'tournament', label: 'Tournament', type: 'string' },
-  { key: 'corps_name', label: 'Corps', type: 'string' },
-  { key: 'division_name', label: 'Division', type: 'string' },
-  { key: 'total_score', label: 'Total Score', type: 'number', numericClass: true },
-  { key: 'overall_rank', label: 'Rank', type: 'number', numericClass: true },
+  { key: 'year', label: 'Year', type: 'number', width: '64px' },
+  { key: 'date', label: 'Date', type: 'date', width: '98px' },
+  { key: 'tournament', label: 'Tournament', type: 'string', width: '34%' },
+  { key: 'corps_name', label: 'Corps', type: 'string', width: '22%' },
+  { key: 'division_name', label: 'Division', type: 'string', width: '16%' },
+  { key: 'total_score', label: 'Total Score', type: 'number', numericClass: true, width: '112px' },
+  { key: 'overall_rank', label: 'Rank', type: 'number', numericClass: true, width: '72px' },
 ];
 
 const COLUMNS_CAPTION = [
-  { key: 'year', label: 'Year', type: 'number' },
-  { key: 'date', label: 'Date', type: 'date' },
-  { key: 'tournament', label: 'Tournament', type: 'string' },
-  { key: 'corps_name', label: 'Corps', type: 'string' },
-  { key: 'caption_name', label: 'Caption', type: 'string' },
-  { key: 'judge_name', label: 'Judge', type: 'string' },
-  { key: 'caption_score', label: 'Caption Score', type: 'number', numericClass: true },
-  { key: 'caption_rank', label: 'Caption Rank', type: 'number', numericClass: true },
-  { key: 'total_score', label: 'Total Score', type: 'number', numericClass: true },
-  { key: 'overall_rank', label: 'Overall Rank', type: 'number', numericClass: true },
+  { key: 'year', label: 'Year', type: 'number', width: '62px' },
+  { key: 'date', label: 'Date', type: 'date', width: '98px' },
+  { key: 'tournament', label: 'Tournament', type: 'string', width: '22%' },
+  { key: 'corps_name', label: 'Corps', type: 'string', width: '15%' },
+  { key: 'caption_name', label: 'Caption', type: 'string', width: '14%' },
+  { key: 'judge_name', label: 'Judge', type: 'string', width: '13%' },
+  { key: 'caption_score', label: 'Caption Score', type: 'number', numericClass: true, width: '126px' },
+  { key: 'caption_rank', label: 'Caption Rank', type: 'number', numericClass: true, width: '122px' },
+  { key: 'total_score', label: 'Total Score', type: 'number', numericClass: true, width: '112px' },
+  { key: 'overall_rank', label: 'Overall Rank', type: 'number', numericClass: true, width: '122px' },
 ];
 
 const state = {
@@ -43,6 +43,7 @@ const state = {
     tournaments: [],
     captions: [],
     judges: [],
+    judgeCaptions: {},
   },
   selected: {
     years: new Set(),
@@ -60,6 +61,8 @@ const state = {
     judges: '',
     searches: '',
   },
+  judgeGroupMode: 'caption',
+  judgeFocusCaption: '',
   limit: 100,
   page: 1,
   total: 0,
@@ -72,6 +75,7 @@ const state = {
   },
 };
 
+const containerEl = document.querySelector('.container');
 const filterBarEl = document.getElementById('filterBar');
 const activePillsEl = document.getElementById('activePills');
 const statusTextEl = document.getElementById('statusText');
@@ -117,6 +121,13 @@ function getActiveColumns() {
   return state.showCaptionColumns ? COLUMNS_CAPTION : COLUMNS_OVERALL;
 }
 
+function getJudgeEntries(judgeName) {
+  const map = state.options.judgeCaptions || {};
+  if (Array.isArray(map[judgeName])) return map[judgeName];
+  const trimmed = String(judgeName || '').trim();
+  return Array.isArray(map[trimmed]) ? map[trimmed] : [];
+}
+
 function updatePaginationUI() {
   const start = state.total === 0 ? 0 : (state.page - 1) * state.limit + 1;
   const end = state.total === 0 ? 0 : Math.min(state.page * state.limit, state.total);
@@ -159,7 +170,6 @@ function addSearchFilter(rawTerm) {
   state.selected.searches.add(term);
   state.page = 1;
   globalSearchInputEl.value = '';
-  clearSearchBtnEl.hidden = true;
   closeSearchDropdown();
   renderActivePills();
   fetchScores();
@@ -171,7 +181,6 @@ function selectSearchSuggestion(kind, rawValue) {
 
   const dim = SUGGESTION_KIND_TO_DIMENSION[kind];
   globalSearchInputEl.value = '';
-  clearSearchBtnEl.hidden = true;
   closeSearchDropdown();
 
   if (!dim) {
@@ -236,6 +245,43 @@ async function fetchSearchSuggestions(rawQuery) {
   }
 }
 
+function scheduleSearchSuggestions(rawQuery) {
+  clearTimeout(suggestionTimer);
+  const trimmed = String(rawQuery || '').trim();
+  if (!trimmed) {
+    closeSearchDropdown();
+    return;
+  }
+  suggestionTimer = setTimeout(() => fetchSearchSuggestions(trimmed), 120);
+}
+
+function syncJudgeSubbar() {
+  const judgeModeHintEl = document.getElementById('judgeModeHint');
+  const judgeFocusResetEl = document.getElementById('judgeFocusReset');
+  if (!judgeModeHintEl) return;
+
+  if (state.judgeGroupMode !== 'caption') {
+    judgeModeHintEl.textContent = 'Alphabetical list';
+    if (judgeFocusResetEl) judgeFocusResetEl.hidden = true;
+    return;
+  }
+
+  if (state.search.judges) {
+    judgeModeHintEl.textContent = `Matching "${state.search.judges}"`;
+    if (judgeFocusResetEl) judgeFocusResetEl.hidden = !state.judgeFocusCaption;
+    return;
+  }
+
+  if (state.judgeFocusCaption) {
+    const label = state.judgeFocusCaption === '__OTHER__' ? 'Other' : state.judgeFocusCaption;
+    judgeModeHintEl.textContent = `Showing ${label}`;
+    if (judgeFocusResetEl) judgeFocusResetEl.hidden = false;
+  } else {
+    judgeModeHintEl.textContent = 'Click or search a caption to isolate';
+    if (judgeFocusResetEl) judgeFocusResetEl.hidden = true;
+  }
+}
+
 function buildDropdowns() {
   filterBarEl.innerHTML = DIMENSIONS.map(({ key, label }) => `
     <div class="dropdown" data-dimension="${key}">
@@ -262,6 +308,19 @@ function buildDropdowns() {
           </div>
           <button type="button" class="dropdown-clear-one" data-clear-one="${key}">Clear</button>
         </div>
+        ${
+          key === 'judges'
+            ? `
+              <div class="dropdown-subbar">
+                <div class="dropdown-subbar-left">
+                  <span id="judgeModeHint">Click or search a caption to isolate</span>
+                  <button type="button" class="judge-focus-reset" id="judgeFocusReset" hidden>Show all</button>
+                </div>
+                <button type="button" class="dropdown-mode-toggle active" id="judgeModeToggle">By Caption</button>
+              </div>
+            `
+            : ''
+        }
         <div class="dropdown-list" data-list="${key}"></div>
       </div>
     </div>
@@ -312,12 +371,36 @@ function buildDropdowns() {
     btn.addEventListener('click', () => {
       const dim = btn.dataset.clearOne;
       state.selected[dim].clear();
+      if (dim === 'judges') state.judgeFocusCaption = '';
       state.page = 1;
       updateDimensionUI(dim);
       renderActivePills();
       fetchScores();
     });
   });
+
+  const judgeModeToggleEl = document.getElementById('judgeModeToggle');
+  const judgeFocusResetEl = document.getElementById('judgeFocusReset');
+  if (judgeModeToggleEl) {
+    judgeModeToggleEl.addEventListener('click', () => {
+      state.judgeGroupMode = state.judgeGroupMode === 'caption' ? 'alpha' : 'caption';
+      if (state.judgeGroupMode !== 'caption') {
+        state.judgeFocusCaption = '';
+      }
+      const isCaption = state.judgeGroupMode === 'caption';
+      judgeModeToggleEl.classList.toggle('active', isCaption);
+      judgeModeToggleEl.textContent = isCaption ? 'By Caption' : 'A–Z';
+      syncJudgeSubbar();
+      renderDropdownList('judges');
+    });
+  }
+  if (judgeFocusResetEl) {
+    judgeFocusResetEl.addEventListener('click', () => {
+      state.judgeFocusCaption = '';
+      syncJudgeSubbar();
+      renderDropdownList('judges');
+    });
+  }
 
   document.addEventListener('click', closeAllDropdowns);
 }
@@ -330,12 +413,205 @@ function closeAllDropdowns() {
   });
 }
 
+function renderJudgeTagsHtml(judgeName) {
+  const entries = getJudgeEntries(judgeName);
+  if (!entries.length) return '';
+
+  const allCaptionsTitle = entries.map((e) => e.name).join(', ');
+  const groupTitleAttr = entries.length >= 2 ? ` title="${escapeHtml(allCaptionsTitle)}"` : '';
+
+  if (entries.length === 1) {
+    const entry = entries[0];
+    const label = entry.code || entry.name;
+    return `<span class="judge-caption-tags"><span class="judge-tag" title="${escapeHtml(entry.name)}">${escapeHtml(label)}</span></span>`;
+  }
+
+  if (entries.length === 2) {
+    const tags = entries.map((entry) => {
+      const label = entry.code || entry.name;
+      return `<span class="judge-tag" title="${escapeHtml(allCaptionsTitle)}">${escapeHtml(label)}</span>`;
+    });
+    return `<span class="judge-caption-tags"${groupTitleAttr}>${tags.join('')}</span>`;
+  }
+
+  const first = entries[0];
+  const firstLabel = first.code || first.name;
+  const remaining = entries.length - 1;
+  return `
+    <span class="judge-caption-tags"${groupTitleAttr}>
+      <span class="judge-tag" title="${escapeHtml(allCaptionsTitle)}">${escapeHtml(firstLabel)}</span>
+      <span class="judge-tag" title="${escapeHtml(allCaptionsTitle)}">+${remaining}</span>
+    </span>
+  `;
+}
+
+function renderJudgeItemHtml(judgeName, selectedSet) {
+  const checked = selectedSet.has(judgeName) ? 'checked' : '';
+  return `
+    <label class="dropdown-item" title="${escapeHtml(judgeName)}">
+      <input type="checkbox" value="${escapeHtml(judgeName)}" ${checked} />
+      <span class="judge-name" title="${escapeHtml(judgeName)}">${escapeHtml(judgeName)}</span>
+      ${renderJudgeTagsHtml(judgeName)}
+    </label>
+  `;
+}
+
+function bindCheckboxSync(listEl, dim, selectedSet) {
+  listEl.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
+    checkbox.addEventListener('change', (e) => {
+      const val = e.target.value;
+      if (e.target.checked) {
+        selectedSet.add(val);
+      } else {
+        selectedSet.delete(val);
+      }
+
+      if (dim === 'judges') {
+        listEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+          if (cb.value === val) cb.checked = e.target.checked;
+        });
+      }
+
+      state.page = 1;
+      updateBadge(dim);
+      renderActivePills();
+      fetchScores();
+    });
+  });
+}
+
 function renderDropdownList(dim) {
   const listEl = filterBarEl.querySelector(`[data-list="${dim}"]`);
   if (!listEl) return;
 
   const query = state.search[dim];
   const allOptions = state.options[dim] || [];
+  const selectedSet = state.selected[dim];
+
+  if (dim === 'judges') {
+    syncJudgeSubbar();
+  }
+
+  const hasJudgeGroups = Object.keys(state.options.judgeCaptions || {}).length > 0;
+
+  if (dim === 'judges' && state.judgeGroupMode === 'caption' && hasJudgeGroups) {
+    const groups = new Map();
+    const captionCodes = new Map();
+    const ungrouped = [];
+
+    for (const judgeName of allOptions) {
+      const entries = getJudgeEntries(judgeName);
+      if (!entries.length) {
+        ungrouped.push(judgeName);
+        continue;
+      }
+      for (const entry of entries) {
+        if (!groups.has(entry.name)) {
+          groups.set(entry.name, []);
+          captionCodes.set(entry.name, new Set());
+        }
+        groups.get(entry.name).push(judgeName);
+        if (entry.code) {
+          captionCodes.get(entry.name).add(String(entry.code).toLowerCase());
+        }
+      }
+    }
+
+    const matchingCaptions = new Set();
+    let otherMatchesQuery = false;
+
+    if (query) {
+      for (const captionName of groups.keys()) {
+        const nameMatch = captionName.toLowerCase().includes(query);
+        const codeMatch = [...(captionCodes.get(captionName) || [])].some((c) => c.includes(query));
+        if (nameMatch || codeMatch) {
+          matchingCaptions.add(captionName);
+        }
+      }
+      if ('other'.includes(query) && ungrouped.length) {
+        otherMatchesQuery = true;
+      }
+    }
+
+    const focusedCaption = state.judgeFocusCaption;
+    const hasCaptionSearchMatch = matchingCaptions.size > 0 || otherMatchesQuery;
+
+    const sortedCaptions = [...groups.keys()]
+      .filter((name) => {
+        if (focusedCaption && name !== focusedCaption) return false;
+        if (!query) return true;
+        if (hasCaptionSearchMatch) {
+          if (matchingCaptions.has(name)) return true;
+          return groups.get(name).some((j) => j.toLowerCase().includes(query));
+        }
+        return groups.get(name).some((j) => j.toLowerCase().includes(query));
+      })
+      .sort((a, b) => a.localeCompare(b));
+
+    const sections = sortedCaptions.map((captionName) => {
+      const captionMatched = query && matchingCaptions.has(captionName);
+      const judgesInCaption = groups.get(captionName).filter((j) => {
+        if (!query) return true;
+        if (captionMatched) return true;
+        return j.toLowerCase().includes(query);
+      });
+      const isFocused = focusedCaption === captionName;
+
+      return `
+        <button
+          type="button"
+          class="dropdown-group-header${isFocused ? ' focused' : ''}"
+          data-focus-caption="${escapeHtml(captionName)}"
+          title="${isFocused ? 'Click to show all captions' : 'Click to show only this caption'}"
+        >
+          <span>${escapeHtml(captionName)}</span>
+          <span class="dropdown-group-count">${judgesInCaption.length}</span>
+        </button>
+        ${judgesInCaption.map((j) => renderJudgeItemHtml(j, selectedSet)).join('')}
+      `;
+    });
+
+    const filteredUngrouped = ungrouped.filter((j) => {
+      if (!query) return true;
+      return otherMatchesQuery || j.toLowerCase().includes(query);
+    });
+
+    if (filteredUngrouped.length && (!focusedCaption || focusedCaption === '__OTHER__')) {
+      const isFocused = focusedCaption === '__OTHER__';
+      sections.push(`
+        <button
+          type="button"
+          class="dropdown-group-header${isFocused ? ' focused' : ''}"
+          data-focus-caption="__OTHER__"
+          title="${isFocused ? 'Click to show all captions' : 'Click to show only uncategorized judges'}"
+        >
+          <span>Other</span>
+          <span class="dropdown-group-count">${filteredUngrouped.length}</span>
+        </button>
+        ${filteredUngrouped.map((j) => renderJudgeItemHtml(j, selectedSet)).join('')}
+      `);
+    }
+
+    if (!sections.length) {
+      listEl.innerHTML = `<div class="dropdown-empty">No matches</div>`;
+      return;
+    }
+
+    listEl.innerHTML = sections.join('');
+
+    listEl.querySelectorAll('.dropdown-group-header[data-focus-caption]').forEach((headerBtn) => {
+      headerBtn.addEventListener('click', () => {
+        const caption = headerBtn.dataset.focusCaption || '';
+        state.judgeFocusCaption = state.judgeFocusCaption === caption ? '' : caption;
+        listEl.scrollTop = 0;
+        renderDropdownList('judges');
+      });
+    });
+
+    bindCheckboxSync(listEl, dim, selectedSet);
+    return;
+  }
+
   const filtered = query
     ? allOptions.filter((opt) => String(opt).toLowerCase().includes(query))
     : allOptions;
@@ -345,14 +621,15 @@ function renderDropdownList(dim) {
     return;
   }
 
-  const selectedSet = state.selected[dim];
-
   listEl.innerHTML = filtered
     .map((opt) => {
       const strVal = String(opt);
+      if (dim === 'judges') {
+        return renderJudgeItemHtml(strVal, selectedSet);
+      }
       const checked = selectedSet.has(strVal) ? 'checked' : '';
       return `
-        <label class="dropdown-item">
+        <label class="dropdown-item" title="${escapeHtml(strVal)}">
           <input type="checkbox" value="${escapeHtml(strVal)}" ${checked} />
           <span>${escapeHtml(strVal)}</span>
         </label>
@@ -360,20 +637,7 @@ function renderDropdownList(dim) {
     })
     .join('');
 
-  listEl.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
-    checkbox.addEventListener('change', (e) => {
-      const val = e.target.value;
-      if (e.target.checked) {
-        selectedSet.add(val);
-      } else {
-        selectedSet.delete(val);
-      }
-      state.page = 1;
-      updateBadge(dim);
-      renderActivePills();
-      fetchScores();
-    });
-  });
+  bindCheckboxSync(listEl, dim, selectedSet);
 }
 
 function updateBadge(dim) {
@@ -457,7 +721,12 @@ function renderTable() {
   const columns = getActiveColumns();
   const rowsToRender = state.rows;
 
+  const colgroupHtml = `<colgroup>${columns
+    .map((col) => `<col style="width: ${escapeHtml(col.width || 'auto')}" />`)
+    .join('')}</colgroup>`;
+
   tableHeadEl.innerHTML = `
+    ${colgroupHtml}
     <tr>
       ${columns
         .map((col) => {
@@ -468,7 +737,10 @@ function renderTable() {
           if (isActive) classes.push('active');
           return `
             <th class="${classes.join(' ')}" data-sort-key="${col.key}" title="Sort by ${escapeHtml(col.label)}">
-              ${escapeHtml(col.label)}<span class="sort-arrow">${arrow}</span>
+              <span>
+                <span class="th-label">${escapeHtml(col.label)}</span>
+                <span class="sort-arrow">${arrow}</span>
+              </span>
             </th>
           `;
         })
@@ -489,15 +761,12 @@ function renderTable() {
     tableBodyEl.innerHTML = rowsToRender
       .map((r) => `
         <tr>
-          <td>${escapeHtml(r.year)}</td>
-          <td>${escapeHtml(formatDate(r.date))}</td>
-          <td>${escapeHtml(r.tournament)}</td>
-          <td>${escapeHtml(r.corps_name)}</td>
-          <td>
-            ${escapeHtml(r.caption_name || '—')}
-            ${r.caption_code ? `<span class="code-tag">${escapeHtml(r.caption_code)}</span>` : ''}
-          </td>
-          <td>${escapeHtml(r.judge_name || '—')}</td>
+          <td title="${escapeHtml(r.year)}">${escapeHtml(r.year)}</td>
+          <td title="${escapeHtml(formatDate(r.date))}">${escapeHtml(formatDate(r.date))}</td>
+          <td class="tournament-cell" title="${escapeHtml(r.tournament)}"><span>${escapeHtml(r.tournament)}</span></td>
+          <td title="${escapeHtml(r.corps_name)}">${escapeHtml(r.corps_name)}</td>
+          <td title="${escapeHtml(r.caption_name || '—')}">${escapeHtml(r.caption_name || '—')}</td>
+          <td title="${escapeHtml(r.judge_name || '—')}">${escapeHtml(r.judge_name || '—')}</td>
           <td class="num">${formatScore(r.caption_score)}</td>
           <td class="num">${r.caption_rank ?? '—'}</td>
           <td class="num">${formatScore(r.total_score)}</td>
@@ -509,11 +778,11 @@ function renderTable() {
     tableBodyEl.innerHTML = rowsToRender
       .map((r) => `
         <tr>
-          <td>${escapeHtml(r.year)}</td>
-          <td>${escapeHtml(formatDate(r.date))}</td>
-          <td>${escapeHtml(r.tournament)}</td>
-          <td>${escapeHtml(r.corps_name)}</td>
-          <td>${escapeHtml(r.division_name || '—')}</td>
+          <td title="${escapeHtml(r.year)}">${escapeHtml(r.year)}</td>
+          <td title="${escapeHtml(formatDate(r.date))}">${escapeHtml(formatDate(r.date))}</td>
+          <td class="tournament-cell" title="${escapeHtml(r.tournament)}"><span>${escapeHtml(r.tournament)}</span></td>
+          <td title="${escapeHtml(r.corps_name)}">${escapeHtml(r.corps_name)}</td>
+          <td title="${escapeHtml(r.division_name || '—')}">${escapeHtml(r.division_name || '—')}</td>
           <td class="num">${formatScore(r.total_score)}</td>
           <td class="num">${r.overall_rank ?? '—'}</td>
         </tr>
@@ -544,6 +813,8 @@ async function fetchScores() {
     state.selected.judges.size > 0 ||
     state.selected.searches.size > 0;
 
+  containerEl?.classList.toggle('caption-mode', state.showCaptionColumns);
+
   statusTextEl.textContent = 'Querying...';
 
   try {
@@ -569,14 +840,13 @@ async function init() {
   buildDropdowns();
 
   globalSearchInputEl.addEventListener('input', (e) => {
-    const val = e.target.value;
-    clearSearchBtnEl.hidden = val.trim().length === 0;
-    clearTimeout(suggestionTimer);
-    if (!val.trim()) {
-      closeSearchDropdown();
-      return;
+    scheduleSearchSuggestions(e.target.value);
+  });
+
+  globalSearchInputEl.addEventListener('focus', (e) => {
+    if (e.target.value.trim()) {
+      scheduleSearchSuggestions(e.target.value);
     }
-    suggestionTimer = setTimeout(() => fetchSearchSuggestions(val), 150);
   });
 
   searchFormEl.addEventListener('submit', (e) => {
@@ -585,8 +855,9 @@ async function init() {
   });
 
   clearSearchBtnEl.addEventListener('click', () => {
+    clearTimeout(suggestionTimer);
     globalSearchInputEl.value = '';
-    clearSearchBtnEl.hidden = true;
+    globalSearchInputEl.focus();
     closeSearchDropdown();
   });
 
@@ -615,10 +886,11 @@ async function init() {
       if (input) input.value = '';
       updateDimensionUI(key);
     }
+    state.judgeFocusCaption = '';
+    clearTimeout(suggestionTimer);
     state.selected.searches.clear();
     state.search.searches = '';
     globalSearchInputEl.value = '';
-    clearSearchBtnEl.hidden = true;
     closeSearchDropdown();
     state.page = 1;
     renderActivePills();
@@ -632,6 +904,13 @@ async function init() {
 
     for (const { key } of DIMENSIONS) {
       state.options[key] = Array.isArray(filters[key]) ? filters[key] : [];
+    }
+    state.options.judgeCaptions =
+      filters.judgeCaptions && typeof filters.judgeCaptions === 'object'
+        ? filters.judgeCaptions
+        : {};
+
+    for (const { key } of DIMENSIONS) {
       renderDropdownList(key);
     }
 

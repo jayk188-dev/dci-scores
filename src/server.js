@@ -48,6 +48,8 @@ function buildInClause(columnSql, values, conditions, params) {
   params.push(...values);
 }
 
+app.get('/favicon.ico', (req, res) => res.status(204).end());
+
 app.get('/api/filters', (req, res) => {
   try {
     const years = db
@@ -105,7 +107,34 @@ app.get('/api/filters', (req, res) => {
       .all()
       .map((r) => r.judge_name);
 
-    res.json({ years, corps, tournaments, captions, judges });
+    const judgeCaptionRows = db
+      .prepare(`
+        SELECT DISTINCT
+          judge_name,
+          caption_name,
+          COALESCE(NULLIF(TRIM(caption_code), ''), '') AS caption_code
+        FROM caption_scores
+        WHERE judge_name IS NOT NULL
+          AND TRIM(judge_name) != ''
+          AND judge_name != 'Unknown Judge'
+          AND caption_name IS NOT NULL
+          AND TRIM(caption_name) != ''
+        ORDER BY judge_name ASC, caption_name ASC
+      `)
+      .all();
+
+    const judgeCaptions = {};
+    for (const row of judgeCaptionRows) {
+      if (!judgeCaptions[row.judge_name]) {
+        judgeCaptions[row.judge_name] = [];
+      }
+      judgeCaptions[row.judge_name].push({
+        name: row.caption_name,
+        code: row.caption_code,
+      });
+    }
+
+    res.json({ years, corps, tournaments, captions, judges, judgeCaptions });
   } catch (err) {
     console.error('Error loading filters:', err);
     res.status(500).json({ error: 'Failed to load filter options' });

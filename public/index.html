@@ -18,6 +18,34 @@
 
     *, *::before, *::after {
       box-sizing: border-box;
+      scrollbar-width: thin;
+      scrollbar-color: #475569 rgba(15, 23, 42, 0.55);
+    }
+
+    *::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+
+    *::-webkit-scrollbar-track {
+      background: rgba(15, 23, 42, 0.65);
+      border-radius: 999px;
+    }
+
+    *::-webkit-scrollbar-thumb {
+      background: #475569;
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+
+    *::-webkit-scrollbar-thumb:hover {
+      background: var(--accent);
+      background-clip: content-box;
+    }
+
+    *::-webkit-scrollbar-corner {
+      background: transparent;
     }
 
     body {
@@ -29,9 +57,14 @@
     }
 
     .container {
-      max-width: 1360px;
+      max-width: 1480px;
       margin: 0 auto;
       padding: 24px 20px 48px;
+      transition: max-width 0.2s ease;
+    }
+
+    .container.caption-mode {
+      max-width: min(1920px, 98vw);
     }
 
     header {
@@ -65,10 +98,18 @@
       gap: 8px;
     }
 
-    .search-input {
+    .search-input-box {
+      position: relative;
       flex: 1;
       min-width: 0;
-      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-input {
+      width: 100%;
+      min-width: 0;
+      padding: 9px 32px 9px 12px;
       background: var(--surface);
       color: var(--text);
       border: 1px solid var(--border);
@@ -76,35 +117,73 @@
       font-size: 0.92rem;
     }
 
+    .search-input::-webkit-search-cancel-button {
+      -webkit-appearance: none;
+      appearance: none;
+    }
+
     .search-input:focus {
       outline: none;
       border-color: var(--accent);
     }
 
-    .search-btn,
-    .search-clear-btn {
-      padding: 9px 14px;
-      background: var(--surface);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      font-size: 0.88rem;
+    .search-input-clear {
+      position: absolute;
+      right: 6px;
+      width: 22px;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 5px;
+      font-size: 1rem;
+      line-height: 1;
       cursor: pointer;
-      white-space: nowrap;
-      transition: border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+      transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .search-input-clear:hover {
+      color: var(--accent);
+      background: var(--accent-bg);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-bg), 0 0 10px rgba(56, 189, 248, 0.45);
     }
 
     .search-btn {
-      border-color: var(--accent);
-      color: var(--accent);
-      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      height: 38px;
+      padding: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+    }
+
+    .search-btn svg {
+      width: 17px;
+      height: 17px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
 
     .search-btn:hover,
-    .search-clear-btn:hover {
+    .search-btn:focus-visible {
+      outline: none;
+      color: var(--accent);
       background: var(--surface-hover);
       border-color: var(--accent);
-      color: var(--accent);
       box-shadow: 0 0 0 3px var(--accent-bg), 0 0 10px rgba(56, 189, 248, 0.35);
     }
 
@@ -162,13 +241,14 @@
 
     .controls-row {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
       gap: 12px;
       margin-bottom: 14px;
     }
 
     .dropdown {
       position: relative;
+      min-width: 0;
     }
 
     .dropdown-btn {
@@ -216,7 +296,8 @@
       top: calc(100% + 6px);
       left: 0;
       right: 0;
-      min-width: 260px;
+      min-width: 0;
+      max-width: 100%;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -310,21 +391,154 @@
       box-shadow: 0 0 0 2px var(--accent-bg), 0 0 10px rgba(56, 189, 248, 0.35);
     }
 
+    .dropdown-subbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      min-height: 44px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.35);
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .dropdown-subbar-left {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 3px;
+      flex: 1;
+      min-width: 0;
+    }
+
+    #judgeModeHint {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      line-height: 1.25;
+      white-space: normal;
+    }
+
+    .judge-focus-reset {
+      padding: 1px 6px;
+      background: var(--accent-bg);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      border-radius: 999px;
+      font-size: 0.7rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .judge-focus-reset:hover {
+      background: rgba(56, 189, 248, 0.24);
+    }
+
+    .dropdown-mode-toggle {
+      width: 78px;
+      padding: 5px 8px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      font-size: 0.72rem;
+      text-align: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      align-self: center;
+      transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .dropdown-mode-toggle:hover,
+    .dropdown-mode-toggle.active:hover {
+      color: var(--accent);
+      border-color: var(--accent);
+      background: var(--accent-bg);
+    }
+
+    .dropdown-mode-toggle.active {
+      color: var(--text);
+      border-color: var(--border);
+      background: var(--surface);
+    }
+
     .dropdown-list {
-      max-height: 260px;
+      max-height: 300px;
       overflow-y: auto;
-      padding: 6px;
+      padding: 0 6px 6px;
+    }
+
+    .dropdown-group-header {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      width: calc(100% + 12px);
+      margin-left: -6px;
+      margin-right: -6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 8px 14px 6px;
+      margin-top: 0;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+      background: var(--surface);
+      border: none;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.75);
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .dropdown-group-header > span:first-child {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dropdown-group-header:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .dropdown-group-header.focused {
+      background: linear-gradient(var(--accent-bg), var(--accent-bg)), var(--surface);
+      color: var(--text);
+      border-bottom-color: var(--accent);
+    }
+
+    .dropdown-group-count {
+      flex-shrink: 0;
+      font-weight: 500;
+      color: var(--muted);
+      font-size: 0.68rem;
     }
 
     .dropdown-item {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 6px 8px;
+      gap: 7px;
+      padding: 5px 7px;
       border-radius: 6px;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       cursor: pointer;
       user-select: none;
+    }
+
+    .dropdown-item > span:not(.judge-caption-tags) {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .dropdown-item:hover {
@@ -334,6 +548,34 @@
     .dropdown-item input[type="checkbox"] {
       accent-color: var(--accent);
       cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .judge-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .judge-caption-tags {
+      margin-left: auto;
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+
+    .judge-tag {
+      padding: 0 4px;
+      border-radius: 3px;
+      font-size: 0.64rem;
+      font-weight: 600;
+      line-height: 1.45;
+      letter-spacing: 0.02em;
+      background: var(--accent-bg);
+      color: var(--accent);
     }
 
     .dropdown-empty {
@@ -427,23 +669,48 @@
 
     table {
       width: 100%;
+      min-width: 0;
+      table-layout: fixed;
       border-collapse: collapse;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
     }
 
     th,
     td {
-      padding: 10px 14px;
+      padding: 9px 10px;
       text-align: left;
       border-bottom: 1px solid var(--border);
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    td.tournament-cell {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-overflow: clip;
+      line-height: 1.28;
+    }
+
+    td.tournament-cell > span {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .container.caption-mode th,
+    .container.caption-mode td {
+      padding: 8px 8px;
+      font-size: 0.82rem;
     }
 
     th {
       background: rgba(15, 23, 42, 0.55);
       color: var(--muted);
       font-weight: 600;
-      font-size: 0.8rem;
+      font-size: 0.76rem;
       text-transform: uppercase;
       letter-spacing: 0.04em;
     }
@@ -452,6 +719,19 @@
       cursor: pointer;
       user-select: none;
       transition: color 0.15s ease, background 0.15s ease;
+    }
+
+    th.sortable > span {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      width: 100%;
+      min-width: 0;
+    }
+
+    th.sortable.num {
+      text-align: left;
     }
 
     th.sortable:hover {
@@ -463,10 +743,18 @@
       color: var(--accent);
     }
 
+    .th-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .sort-arrow {
-      display: inline-block;
-      margin-left: 5px;
-      font-size: 0.72rem;
+      flex-shrink: 0;
+      margin-left: 0;
+      font-size: 0.68rem;
+      line-height: 1;
       opacity: 0.45;
     }
 
@@ -484,18 +772,8 @@
     }
 
     .num {
-      text-align: right;
+      text-align: left;
       font-variant-numeric: tabular-nums;
-    }
-
-    .code-tag {
-      display: inline-block;
-      margin-left: 6px;
-      padding: 1px 6px;
-      border-radius: 4px;
-      font-size: 0.75rem;
-      background: rgba(148, 163, 184, 0.16);
-      color: var(--muted);
     }
 
     .empty-state {
@@ -545,6 +823,28 @@
       opacity: 0.45;
       cursor: not-allowed;
     }
+
+    @media (max-width: 960px) {
+      .container,
+      .container.caption-mode {
+        max-width: 100%;
+        padding: 16px 10px 36px;
+      }
+
+      th,
+      td,
+      .container.caption-mode th,
+      .container.caption-mode td {
+        padding: 7px 6px;
+        font-size: 0.76rem;
+        line-height: 1.22;
+      }
+
+      th {
+        font-size: 0.68rem;
+        letter-spacing: 0.02em;
+      }
+    }
   </style>
 </head>
 <body>
@@ -557,15 +857,28 @@
 
       <div class="search-wrap" id="searchWrap">
         <form class="search-form" id="searchForm" autocomplete="off">
-          <input
-            type="search"
-            id="globalSearchInput"
-            class="search-input"
-            placeholder=""
-            aria-label="Search scores"
-          />
-          <button type="submit" class="search-btn">Search</button>
-          <button type="button" class="search-clear-btn" id="clearSearchBtn" hidden>Clear</button>
+          <div class="search-input-box">
+            <input
+              type="search"
+              id="globalSearchInput"
+              class="search-input"
+              placeholder="Search..."
+              aria-label="Search scores"
+            />
+            <button
+              type="button"
+              class="search-input-clear"
+              id="clearSearchBtn"
+              aria-label="Clear search bar"
+              title="Clear search"
+            >&times;</button>
+          </div>
+          <button type="submit" class="search-btn" aria-label="Search" title="Search">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+          </button>
         </form>
         <div class="search-dropdown" id="searchDropdown" role="listbox" aria-label="Search suggestions"></div>
       </div>
