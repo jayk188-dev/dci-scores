@@ -532,6 +532,7 @@
       font-size: 0.86rem;
       cursor: pointer;
       user-select: none;
+      overflow: hidden;
     }
 
     .dropdown-item > span:not(.judge-caption-tags) {
@@ -552,6 +553,8 @@
     }
 
     .judge-name {
+      flex: 1 1 auto;
+      min-width: 56px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -560,11 +563,13 @@
     .judge-caption-tags {
       margin-left: auto;
       display: inline-flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
       justify-content: flex-end;
       gap: 3px;
-      flex-shrink: 0;
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
     }
 
     .judge-tag {
@@ -576,6 +581,8 @@
       letter-spacing: 0.02em;
       background: var(--accent-bg);
       color: var(--accent);
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .caption-popover {
@@ -593,7 +600,7 @@
       line-height: 1.35;
       opacity: 0;
       transform: translateY(2px);
-      transition: opacity 0.07s ease, transform 0.07s ease;
+      transition: opacity 0.06s ease, transform 0.06s ease;
     }
 
     .caption-popover.open {
@@ -671,13 +678,34 @@
     }
 
     .pill button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      align-self: center;
+      flex-shrink: 0;
       background: none;
       border: none;
       color: var(--accent);
-      font-size: 1rem;
-      line-height: 1;
       cursor: pointer;
       padding: 0 2px;
+      transition: color 0.15s ease, filter 0.15s ease, transform 0.15s ease;
+    }
+
+    .pill button svg {
+      width: 12px;
+      height: 12px;
+      display: block;
+      stroke: currentColor;
+      stroke-width: 2.3;
+      stroke-linecap: round;
+    }
+
+    .pill button:hover,
+    .pill button:focus-visible {
+      outline: none;
+      color: #e0f2fe;
+      filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.9)) drop-shadow(0 0 12px rgba(56, 189, 248, 0.65));
+      transform: scale(1.14);
     }
 
     .toolbar-right {

@@ -512,7 +512,7 @@ function closeSearchDropdown() {
 function openSearchHelpDropdown() {
   searchDropdownEl.innerHTML = `
     <div class="dropdown-empty">
-      For scores and ranks, always type the name first then the score/rank (e.g. Caption score 19.800). Other keywords can be in any order.
+      For scores and ranks, always type the name first then the score/rank (e.g. Caption score 19.000). Other keywords can be in any order.
     </div>
   `;
   searchDropdownEl.classList.add('open');
@@ -1041,13 +1041,15 @@ function updateDimensionUI(dim) {
 
 function renderActivePills() {
   const pills = [];
+  const closeIcon =
+    '<svg viewBox="0 0 14 14" aria-hidden="true"><line x1="3" y1="3" x2="11" y2="11" /><line x1="11" y1="3" x2="3" y2="11" /></svg>';
 
   for (const { key, label } of DIMENSIONS) {
     for (const val of state.selected[key]) {
       pills.push(`
         <span class="pill">
           <strong>${escapeHtml(label)}:</strong> ${escapeHtml(val)}
-          <button type="button" aria-label="Remove ${escapeHtml(val)}" data-remove-dim="${key}" data-remove-val="${escapeHtml(val)}">&times;</button>
+          <button type="button" aria-label="Remove ${escapeHtml(val)}" data-remove-dim="${key}" data-remove-val="${escapeHtml(val)}">${closeIcon}</button>
         </span>
       `);
     }
@@ -1057,7 +1059,7 @@ function renderActivePills() {
     pills.push(`
       <span class="pill">
         <strong>Search:</strong> ${escapeHtml(term)}
-        <button type="button" aria-label="Remove search ${escapeHtml(term)}" data-remove-search="${escapeHtml(term)}">&times;</button>
+        <button type="button" aria-label="Remove search ${escapeHtml(term)}" data-remove-search="${escapeHtml(term)}">${closeIcon}</button>
       </span>
     `);
   }
