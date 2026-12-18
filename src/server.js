@@ -31,6 +31,13 @@ const SORT_COLUMNS = {
   caption_rank: 'cs.rank',
 };
 
+const METRIC_PREFIXES = [
+  { key: 'caption_score', prefix: 'caption score' },
+  { key: 'caption_rank', prefix: 'caption rank' },
+  { key: 'total_score', prefix: 'total score' },
+  { key: 'overall_rank', prefix: 'overall rank' },
+];
+
 function parseListParam(rawValue) {
   if (!rawValue || typeof rawValue !== 'string') return [];
   return [...new Set(
@@ -41,6 +48,30 @@ function parseListParam(rawValue) {
   )];
 }
 
+function tokenizeKeywords(raw) {
+  return String(raw ?? '')
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9.]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function parseStrictMetricTerm(rawTerm) {
+  const normalized = String(rawTerm ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!normalized) return null;
+
+  for (const m of METRIC_PREFIXES) {
+    if (normalized === m.prefix) {
+      return { key: m.key, valueQuery: '' };
+    }
+    if (normalized.startsWith(`${m.prefix} `)) {
+      return { key: m.key, valueQuery: normalized.slice(m.prefix.length).trim() };
+    }
+  }
+  return null;
+}
+
 function buildInClause(columnSql, values, conditions, params) {
   if (!values.length) return;
   const placeholders = values.map(() => '?').join(', ');
@@ -48,93 +79,224 @@ function buildInClause(columnSql, values, conditions, params) {
   params.push(...values);
 }
 
-app.get('/favicon.ico', (req, res) => res.status(204).end());
+function appendSearchConditions(parsedSearchTerms, conditions, params) {
+  for (const item of parsedSearchTerms) {
+    if (item.metric) {
+      const { key, valueQuery } = item.metric;
+      if (key === 'caption_score') {
+        if (!valueQuery) {
+          conditions.push('cs.score IS NOT NULL');
+        } else {
+          conditions.push("printf('%.3f', cs.score) LIKE ?");
+          params.push(`${valueQuery}%`);
+        }
+        continue;
+      }
+      if (key === 'caption_rank') {
+        if (!valueQuery) {
+          conditions.push('cs.rank IS NOT NULL');
+        } else {
+          conditions.push('CAST(cs.rank AS TEXT) LIKE ?');
+          params.push(`${valueQuery}%`);
+        }
+        continue;
+      }
+      if (key === 'total_score') {
+        if (!valueQuery) {
+          conditions.push('p.total_score IS NOT NULL');
+        } else {
+          conditions.push("printf('%.3f', p.total_score) LIKE ?");
+          params.push(`${valueQuery}%`);
+        }
+        continue;
+      }
+      if (key === 'overall_rank') {
+        if (!valueQuery) {
+          conditions.push('p.rank IS NOT NULL');
+        } else {
+          conditions.push('CAST(p.rank AS TEXT) LIKE ?');
+          params.push(`${valueQuery}%`);
+        }
+        continue;
+      }
+    }
+
+    if (!item.keywords.length) continue;
+
+    for (const kw of item.keywords) {
+      const like = `%${kw}%`;
+      conditions.push(`(
+        LOWER(COALESCE(${CLEAN_EVENT_NAME_SQL}, '')) LIKE ?
+        OR LOWER(COALESCE(co.name, '')) LIKE ?
+        OR LOWER(COALESCE(co.division_name, '')) LIKE ?
+        OR LOWER(COALESCE(cs.caption_name, '')) LIKE ?
+        OR LOWER(COALESCE(cs.judge_name, '')) LIKE ?
+        OR CAST(COALESCE(comp.season, '') AS TEXT) LIKE ?
+      )`);
+      params.push(like, like, like, like, like, like);
+    }
+  }
+}
+
+function buildFacetWhere({
+  years,
+  corpsList,
+  divisionsList,
+  tournaments,
+  captions,
+  judgesList,
+  parsedSearchTerms,
+  exclude = null,
+}) {
+  const conditions = [];
+  const params = [];
+
+  if (exclude !== 'years') buildInClause('comp.season', years, conditions, params);
+  if (exclude !== 'corps') buildInClause('co.name', corpsList, conditions, params);
+  if (exclude !== 'divisions') buildInClause('co.division_name', divisionsList, conditions, params);
+  if (exclude !== 'tournaments') buildInClause(CLEAN_EVENT_NAME_SQL, tournaments, conditions, params);
+  if (exclude !== 'captions') buildInClause('cs.caption_name', captions, conditions, params);
+  if (exclude !== 'judges') buildInClause('cs.judge_name', judgesList, conditions, params);
+
+  const activeSearchTerms = exclude === 'searches' ? [] : parsedSearchTerms;
+  appendSearchConditions(activeSearchTerms, conditions, params);
+
+  const needsCaptionJoin =
+    (exclude !== 'captions' && captions.length > 0) ||
+    (exclude !== 'judges' && judgesList.length > 0) ||
+    activeSearchTerms.some(
+      (t) =>
+        (t.metric && (t.metric.key === 'caption_score' || t.metric.key === 'caption_rank')) ||
+        (!t.metric && t.keywords.length > 0)
+    );
+
+  const fromSql = needsCaptionJoin
+    ? `
+      FROM performances p
+      JOIN competitions comp ON comp.slug = p.competition_slug
+      JOIN corps co ON co.corps_key = p.corps_key
+      JOIN caption_scores cs ON cs.performance_id = p.id
+    `
+    : `
+      FROM performances p
+      JOIN competitions comp ON comp.slug = p.competition_slug
+      JOIN corps co ON co.corps_key = p.corps_key
+    `;
+
+  const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  return { fromSql, whereSql, params, needsCaptionJoin };
+}
+
+app.get('/favicon.ico', (_req, res) => res.status(204).end());
 
 app.get('/api/filters', (req, res) => {
   try {
-    const years = db
-      .prepare(`
-        SELECT DISTINCT comp.season
-        FROM competitions comp
-        INNER JOIN performances p ON p.competition_slug = comp.slug
-        WHERE comp.season IS NOT NULL AND TRIM(comp.season) != ''
-        ORDER BY comp.season DESC
-      `)
-      .all()
-      .map((r) => r.season);
+    const years = parseListParam(req.query.years);
+    const corpsList = parseListParam(req.query.corps);
+    const divisionsList = parseListParam(req.query.divisions);
+    const tournaments = parseListParam(req.query.tournaments);
+    const captions = parseListParam(req.query.captions);
+    const judgesList = parseListParam(req.query.judges);
+    const searchTerms = parseListParam(req.query.searches);
+    const parsedSearchTerms = searchTerms.map((term) => ({
+      raw: term,
+      metric: parseStrictMetricTerm(term),
+      keywords: tokenizeKeywords(term),
+    }));
 
-    const corps = db
-      .prepare(`
-        SELECT DISTINCT co.name
-        FROM corps co
-        INNER JOIN performances p ON p.corps_key = co.corps_key
-        WHERE co.name IS NOT NULL AND TRIM(co.name) != ''
-        ORDER BY co.name ASC
-      `)
-      .all()
-      .map((r) => r.name);
+    const queryDim = (exclude, selectSql, orderBySql) => {
+      const { fromSql, whereSql, params } = buildFacetWhere({
+        years,
+        corpsList,
+        divisionsList,
+        tournaments,
+        captions,
+        judgesList,
+        parsedSearchTerms,
+        exclude,
+      });
+      return db
+        .prepare(`SELECT DISTINCT ${selectSql} ${fromSql} ${whereSql} ORDER BY ${orderBySql}`)
+        .all(...params)
+        .map((r) => r.val)
+        .filter((v) => v != null && String(v).trim() !== '');
+    };
 
-    const tournaments = db
-      .prepare(`
-        SELECT DISTINCT ${CLEAN_EVENT_NAME_SQL} AS event_name
-        FROM competitions comp
-        INNER JOIN performances p ON p.competition_slug = comp.slug
-        WHERE comp.event_name IS NOT NULL AND TRIM(comp.event_name) != ''
-        ORDER BY event_name ASC
-      `)
-      .all()
-      .map((r) => r.event_name);
+    const yearOptions = queryDim('years', 'comp.season AS val', 'CAST(comp.season AS INTEGER) DESC, comp.season DESC');
+    const corpsOptions = queryDim('corps', 'co.name AS val', 'co.name ASC');
+    const divisionOptions = queryDim('divisions', 'co.division_name AS val', 'co.division_name ASC');
+    const tournamentOptions = queryDim('tournaments', `${CLEAN_EVENT_NAME_SQL} AS val`, 'val ASC');
 
-    const captions = db
+    const captionFacet = buildFacetWhere({
+      years,
+      corpsList,
+      divisionsList,
+      tournaments,
+      captions,
+      judgesList,
+      parsedSearchTerms,
+      exclude: 'captions',
+    });
+    const captionFrom = captionFacet.needsCaptionJoin
+      ? captionFacet.fromSql
+      : `${captionFacet.fromSql} JOIN caption_scores cs ON cs.performance_id = p.id`;
+    const captionOptions = db
       .prepare(`
-        SELECT DISTINCT caption_name
-        FROM caption_scores
-        WHERE caption_name IS NOT NULL AND TRIM(caption_name) != ''
-        ORDER BY caption_name ASC
+        SELECT DISTINCT cs.caption_name AS val
+        ${captionFrom}
+        ${captionFacet.whereSql ? `${captionFacet.whereSql} AND` : 'WHERE'} cs.caption_name IS NOT NULL AND TRIM(cs.caption_name) != ''
+        ORDER BY cs.caption_name ASC
       `)
-      .all()
-      .map((r) => r.caption_name);
+      .all(...captionFacet.params)
+      .map((r) => r.val);
 
-    const judges = db
-      .prepare(`
-        SELECT DISTINCT judge_name
-        FROM caption_scores
-        WHERE judge_name IS NOT NULL
-          AND TRIM(judge_name) != ''
-          AND judge_name != 'Unknown Judge'
-        ORDER BY judge_name ASC
-      `)
-      .all()
-      .map((r) => r.judge_name);
-
+    const judgeFacet = buildFacetWhere({
+      years,
+      corpsList,
+      divisionsList,
+      tournaments,
+      captions,
+      judgesList,
+      parsedSearchTerms,
+      exclude: 'judges',
+    });
+    const judgeFrom = judgeFacet.needsCaptionJoin
+      ? judgeFacet.fromSql
+      : `${judgeFacet.fromSql} JOIN caption_scores cs ON cs.performance_id = p.id`;
     const judgeCaptionRows = db
       .prepare(`
         SELECT DISTINCT
-          judge_name,
-          caption_name,
-          COALESCE(NULLIF(TRIM(caption_code), ''), '') AS caption_code
-        FROM caption_scores
-        WHERE judge_name IS NOT NULL
-          AND TRIM(judge_name) != ''
-          AND judge_name != 'Unknown Judge'
-          AND caption_name IS NOT NULL
-          AND TRIM(caption_name) != ''
-        ORDER BY judge_name ASC, caption_name ASC
+          cs.judge_name,
+          cs.caption_name,
+          COALESCE(NULLIF(TRIM(cs.caption_code), ''), '') AS caption_code
+        ${judgeFrom}
+        ${judgeFacet.whereSql ? `${judgeFacet.whereSql} AND` : 'WHERE'} cs.judge_name IS NOT NULL
+          AND TRIM(cs.judge_name) != ''
+          AND cs.judge_name != 'Unknown Judge'
+          AND cs.caption_name IS NOT NULL
+          AND TRIM(cs.caption_name) != ''
+        ORDER BY cs.judge_name ASC, cs.caption_name ASC
       `)
-      .all();
+      .all(...judgeFacet.params);
 
     const judgeCaptions = {};
+    const judgeSet = new Set();
     for (const row of judgeCaptionRows) {
-      if (!judgeCaptions[row.judge_name]) {
-        judgeCaptions[row.judge_name] = [];
-      }
-      judgeCaptions[row.judge_name].push({
-        name: row.caption_name,
-        code: row.caption_code,
-      });
+      judgeSet.add(row.judge_name);
+      if (!judgeCaptions[row.judge_name]) judgeCaptions[row.judge_name] = [];
+      judgeCaptions[row.judge_name].push({ name: row.caption_name, code: row.caption_code });
     }
+    const judgeOptions = [...judgeSet].sort((a, b) => a.localeCompare(b));
 
-    res.json({ years, corps, tournaments, captions, judges, judgeCaptions });
+    res.json({
+      years: yearOptions,
+      corps: corpsOptions,
+      divisions: divisionOptions,
+      tournaments: tournamentOptions,
+      captions: captionOptions,
+      judges: judgeOptions,
+      judgeCaptions,
+    });
   } catch (err) {
     console.error('Error loading filters:', err);
     res.status(500).json({ error: 'Failed to load filter options' });
@@ -144,11 +306,135 @@ app.get('/api/filters', (req, res) => {
 app.get('/api/search-suggestions', (req, res) => {
   try {
     const q = String(req.query.q || '').trim();
-    if (q.length < 1) {
+    const keywordsParam = parseListParam(String(req.query.keywords || ''));
+    const keywords = keywordsParam.length ? keywordsParam.map((k) => k.toLowerCase()) : tokenizeKeywords(q);
+
+    if (!q && !keywords.length) {
       return res.json({ suggestions: [] });
     }
 
-    const like = `%${q}%`;
+    const metric = parseStrictMetricTerm(q);
+    if (metric) {
+      if (metric.key === 'caption_score') {
+        const sql = metric.valueQuery
+          ? `
+            SELECT 'Caption Score' AS kind, 'Caption score ' || printf('%.3f', score) AS value, COUNT(*) AS hits
+            FROM caption_scores
+            WHERE score IS NOT NULL AND printf('%.3f', score) LIKE ?
+            GROUP BY value
+            ORDER BY score DESC, hits DESC
+            LIMIT 12
+          `
+          : `
+            SELECT 'Caption Score' AS kind, 'Caption score ' || printf('%.3f', score) AS value, COUNT(*) AS hits
+            FROM caption_scores
+            WHERE score IS NOT NULL
+            GROUP BY value
+            ORDER BY score DESC, hits DESC
+            LIMIT 12
+          `;
+        const suggestions = metric.valueQuery
+          ? db.prepare(sql).all(`${metric.valueQuery}%`)
+          : db.prepare(sql).all();
+        return res.json({ suggestions });
+      }
+
+      if (metric.key === 'caption_rank') {
+        const sql = metric.valueQuery
+          ? `
+            SELECT 'Caption Rank' AS kind, 'Caption rank ' || CAST(rank AS TEXT) AS value, COUNT(*) AS hits
+            FROM caption_scores
+            WHERE rank IS NOT NULL AND CAST(rank AS TEXT) LIKE ?
+            GROUP BY value
+            ORDER BY rank ASC, hits DESC
+            LIMIT 12
+          `
+          : `
+            SELECT 'Caption Rank' AS kind, 'Caption rank ' || CAST(rank AS TEXT) AS value, COUNT(*) AS hits
+            FROM caption_scores
+            WHERE rank IS NOT NULL
+            GROUP BY value
+            ORDER BY rank ASC, hits DESC
+            LIMIT 12
+          `;
+        const suggestions = metric.valueQuery
+          ? db.prepare(sql).all(`${metric.valueQuery}%`)
+          : db.prepare(sql).all();
+        return res.json({ suggestions });
+      }
+
+      if (metric.key === 'total_score') {
+        const sql = metric.valueQuery
+          ? `
+            SELECT 'Total Score' AS kind, 'Total score ' || printf('%.3f', total_score) AS value, COUNT(*) AS hits
+            FROM performances
+            WHERE total_score IS NOT NULL AND printf('%.3f', total_score) LIKE ?
+            GROUP BY value
+            ORDER BY total_score DESC, hits DESC
+            LIMIT 12
+          `
+          : `
+            SELECT 'Total Score' AS kind, 'Total score ' || printf('%.3f', total_score) AS value, COUNT(*) AS hits
+            FROM performances
+            WHERE total_score IS NOT NULL
+            GROUP BY value
+            ORDER BY total_score DESC, hits DESC
+            LIMIT 12
+          `;
+        const suggestions = metric.valueQuery
+          ? db.prepare(sql).all(`${metric.valueQuery}%`)
+          : db.prepare(sql).all();
+        return res.json({ suggestions });
+      }
+
+      if (metric.key === 'overall_rank') {
+        const sql = metric.valueQuery
+          ? `
+            SELECT 'Overall Rank' AS kind, 'Overall rank ' || CAST(rank AS TEXT) AS value, COUNT(*) AS hits
+            FROM performances
+            WHERE rank IS NOT NULL AND CAST(rank AS TEXT) LIKE ?
+            GROUP BY value
+            ORDER BY rank ASC, hits DESC
+            LIMIT 12
+          `
+          : `
+            SELECT 'Overall Rank' AS kind, 'Overall rank ' || CAST(rank AS TEXT) AS value, COUNT(*) AS hits
+            FROM performances
+            WHERE rank IS NOT NULL
+            GROUP BY value
+            ORDER BY rank ASC, hits DESC
+            LIMIT 12
+          `;
+        const suggestions = metric.valueQuery
+          ? db.prepare(sql).all(`${metric.valueQuery}%`)
+          : db.prepare(sql).all();
+        return res.json({ suggestions });
+      }
+    }
+
+    const buildKeywordConds = (exprSql, params) => {
+      const conds = [`${exprSql} IS NOT NULL AND TRIM(${exprSql}) != ''`];
+      for (const kw of keywords) {
+        conds.push(`LOWER(${exprSql}) LIKE ?`);
+        params.push(`%${kw}%`);
+      }
+      return conds.join(' AND ');
+    };
+
+    const tParams = [];
+    const tWhere = buildKeywordConds(CLEAN_EVENT_NAME_SQL, tParams);
+
+    const cParams = [];
+    const cWhere = buildKeywordConds('co.name', cParams);
+
+    const dParams = [];
+    const dWhere = buildKeywordConds('co.division_name', dParams);
+
+    const capParams = [];
+    const capWhere = buildKeywordConds('cs.caption_name', capParams);
+
+    const jParams = [];
+    const jWhere = `${buildKeywordConds('cs.judge_name', jParams)} AND cs.judge_name != 'Unknown Judge'`;
 
     const suggestions = db
       .prepare(`
@@ -157,33 +443,39 @@ app.get('/api/search-suggestions', (req, res) => {
           SELECT 'Tournament' AS kind, ${CLEAN_EVENT_NAME_SQL} AS value
           FROM competitions comp
           INNER JOIN performances p ON p.competition_slug = comp.slug
-          WHERE ${CLEAN_EVENT_NAME_SQL} LIKE ?
+          WHERE ${tWhere}
 
           UNION ALL
 
           SELECT 'Corps' AS kind, co.name AS value
           FROM corps co
           INNER JOIN performances p ON p.corps_key = co.corps_key
-          WHERE co.name LIKE ?
+          WHERE ${cWhere}
+
+          UNION ALL
+
+          SELECT 'Division' AS kind, co.division_name AS value
+          FROM corps co
+          INNER JOIN performances p ON p.corps_key = co.corps_key
+          WHERE ${dWhere}
 
           UNION ALL
 
           SELECT 'Caption' AS kind, cs.caption_name AS value
           FROM caption_scores cs
-          WHERE cs.caption_name LIKE ?
+          WHERE ${capWhere}
 
           UNION ALL
 
           SELECT 'Judge' AS kind, cs.judge_name AS value
           FROM caption_scores cs
-          WHERE cs.judge_name LIKE ?
-            AND cs.judge_name != 'Unknown Judge'
+          WHERE ${jWhere}
         )
         GROUP BY kind, value
         ORDER BY hits DESC, value ASC
-        LIMIT 12
+        LIMIT 14
       `)
-      .all(like, like, like, like);
+      .all(...tParams, ...cParams, ...dParams, ...capParams, ...jParams);
 
     res.json({ suggestions });
   } catch (err) {
@@ -196,53 +488,31 @@ app.get('/api/scores', (req, res) => {
   try {
     const years = parseListParam(req.query.years);
     const corpsList = parseListParam(req.query.corps);
+    const divisionsList = parseListParam(req.query.divisions);
     const tournaments = parseListParam(req.query.tournaments);
     const captions = parseListParam(req.query.captions);
     const judgesList = parseListParam(req.query.judges);
     const searchTerms = parseListParam(req.query.searches);
+    const parsedSearchTerms = searchTerms.map((term) => ({
+      raw: term,
+      metric: parseStrictMetricTerm(term),
+      keywords: tokenizeKeywords(term),
+    }));
 
-    const hasCaptionOrJudgeFilter =
-      captions.length > 0 || judgesList.length > 0 || searchTerms.length > 0;
+    const { fromSql, whereSql, params, needsCaptionJoin } = buildFacetWhere({
+      years,
+      corpsList,
+      divisionsList,
+      tournaments,
+      captions,
+      judgesList,
+      parsedSearchTerms,
+      exclude: null,
+    });
 
-    const conditions = [];
-    const params = [];
-
-    buildInClause('comp.season', years, conditions, params);
-    buildInClause('co.name', corpsList, conditions, params);
-    buildInClause(CLEAN_EVENT_NAME_SQL, tournaments, conditions, params);
-    buildInClause('cs.caption_name', captions, conditions, params);
-    buildInClause('cs.judge_name', judgesList, conditions, params);
-
-    for (const term of searchTerms) {
-      const like = `%${term}%`;
-      conditions.push(`(
-        ${CLEAN_EVENT_NAME_SQL} LIKE ?
-        OR co.name LIKE ?
-        OR co.division_name LIKE ?
-        OR cs.caption_name LIKE ?
-        OR cs.judge_name LIKE ?
-      )`);
-      params.push(like, like, like, like, like);
-    }
-
-    const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const baseFromSql = `${fromSql} ${whereSql}`;
     const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 100, 1), 1000);
     const requestedPage = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
-
-    const baseFromSql = hasCaptionOrJudgeFilter
-      ? `
-        FROM performances p
-        JOIN competitions comp ON comp.slug = p.competition_slug
-        JOIN corps co ON co.corps_key = p.corps_key
-        JOIN caption_scores cs ON cs.performance_id = p.id
-        ${whereSql}
-      `
-      : `
-        FROM performances p
-        JOIN competitions comp ON comp.slug = p.competition_slug
-        JOIN corps co ON co.corps_key = p.corps_key
-        ${whereSql}
-      `;
 
     const countRow = db
       .prepare(`SELECT COUNT(*) AS total ${baseFromSql}`)
@@ -257,7 +527,7 @@ app.get('/api/scores', (req, res) => {
     const sortDir = String(req.query.sortDir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
     const nullsLastExpr = `${sortExpr} IS NULL ASC, ${sortExpr} ${sortDir}`;
 
-    const selectSql = hasCaptionOrJudgeFilter
+    const selectSql = needsCaptionJoin
       ? `
         SELECT
           comp.season AS year,

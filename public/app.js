@@ -1,44 +1,77 @@
 const DIMENSIONS = [
   { key: 'years', label: 'Years' },
+  { key: 'divisions', label: 'Divisions' },
   { key: 'corps', label: 'Corps' },
   { key: 'tournaments', label: 'Tournaments' },
   { key: 'captions', label: 'Captions' },
   { key: 'judges', label: 'Judges' },
 ];
 
+const DIVISION_RANKS = new Map([
+  ['world class', 0],
+  ['open class', 1],
+  ['international class', 2],
+  ['all age class', 3],
+  ['all-age - open class', 4],
+  ['all-age - a class', 5],
+]);
+
+const CAPTION_RANKS = new Map([
+  ['general effect 1', 0],
+  ['general effect 2', 1],
+  ['visual proficiency', 2],
+  ['visual - analysis', 3],
+  ['color guard', 4],
+  ['music - brass', 5],
+  ['music - analysis', 6],
+  ['music - percussion', 7],
+]);
+
 const SUGGESTION_KIND_TO_DIMENSION = {
   Tournament: 'tournaments',
   Corps: 'corps',
+  Division: 'divisions',
   Caption: 'captions',
   Judge: 'judges',
 };
 
+const METRIC_CATEGORIES = [
+  { key: 'caption_score', label: 'Caption Score', prefix: 'caption score' },
+  { key: 'caption_rank', label: 'Caption Rank', prefix: 'caption rank' },
+  { key: 'total_score', label: 'Total Score', prefix: 'total score' },
+  { key: 'overall_rank', label: 'Overall Rank', prefix: 'overall rank' },
+];
+
 const COLUMNS_OVERALL = [
-  { key: 'year', label: 'Year', type: 'number', width: '64px' },
-  { key: 'date', label: 'Date', type: 'date', width: '98px' },
-  { key: 'tournament', label: 'Tournament', type: 'string', width: '34%' },
-  { key: 'corps_name', label: 'Corps', type: 'string', width: '22%' },
-  { key: 'division_name', label: 'Division', type: 'string', width: '16%' },
-  { key: 'total_score', label: 'Total Score', type: 'number', numericClass: true, width: '112px' },
-  { key: 'overall_rank', label: 'Rank', type: 'number', numericClass: true, width: '72px' },
+  { key: 'year', label: 'Year', width: '64px' },
+  { key: 'date', label: 'Date', width: '98px' },
+  { key: 'tournament', label: 'Tournament', width: '34%' },
+  { key: 'corps_name', label: 'Corps', width: '22%' },
+  { key: 'division_name', label: 'Division', width: '16%' },
+  { key: 'total_score', label: 'Total Score', numericClass: true, width: '112px' },
+  { key: 'overall_rank', label: 'Rank', numericClass: true, width: '72px' },
 ];
 
 const COLUMNS_CAPTION = [
-  { key: 'year', label: 'Year', type: 'number', width: '62px' },
-  { key: 'date', label: 'Date', type: 'date', width: '98px' },
-  { key: 'tournament', label: 'Tournament', type: 'string', width: '22%' },
-  { key: 'corps_name', label: 'Corps', type: 'string', width: '15%' },
-  { key: 'caption_name', label: 'Caption', type: 'string', width: '14%' },
-  { key: 'judge_name', label: 'Judge', type: 'string', width: '13%' },
-  { key: 'caption_score', label: 'Caption Score', type: 'number', numericClass: true, width: '126px' },
-  { key: 'caption_rank', label: 'Caption Rank', type: 'number', numericClass: true, width: '122px' },
-  { key: 'total_score', label: 'Total Score', type: 'number', numericClass: true, width: '112px' },
-  { key: 'overall_rank', label: 'Overall Rank', type: 'number', numericClass: true, width: '122px' },
+  { key: 'year', label: 'Year', width: '62px' },
+  { key: 'date', label: 'Date', width: '98px' },
+  { key: 'tournament', label: 'Tournament', width: '22%' },
+  { key: 'corps_name', label: 'Corps', width: '15%' },
+  { key: 'caption_name', label: 'Caption', width: '14%' },
+  { key: 'judge_name', label: 'Judge', width: '13%' },
+  { key: 'caption_score', label: 'Caption Score', numericClass: true, width: '126px' },
+  { key: 'caption_rank', label: 'Caption Rank', numericClass: true, width: '122px' },
+  { key: 'total_score', label: 'Total Score', numericClass: true, width: '112px' },
+  { key: 'overall_rank', label: 'Overall Rank', numericClass: true, width: '122px' },
 ];
+
+const STORAGE_KEY = 'dci_scores_explorer_session_v1';
+const LIMIT_STORAGE_KEY = 'dci_scores_explorer_limit_v1';
 
 const state = {
   options: {
     years: [],
+    divisions: [],
     corps: [],
     tournaments: [],
     captions: [],
@@ -47,6 +80,7 @@ const state = {
   },
   selected: {
     years: new Set(),
+    divisions: new Set(),
     corps: new Set(),
     tournaments: new Set(),
     captions: new Set(),
@@ -55,11 +89,11 @@ const state = {
   },
   search: {
     years: '',
+    divisions: '',
     corps: '',
     tournaments: '',
     captions: '',
     judges: '',
-    searches: '',
   },
   judgeGroupMode: 'caption',
   judgeFocusCaption: '',
@@ -69,10 +103,7 @@ const state = {
   totalPages: 1,
   rows: [],
   showCaptionColumns: false,
-  sort: {
-    key: 'date',
-    dir: 'desc',
-  },
+  sort: { key: 'date', dir: 'desc' },
 };
 
 const containerEl = document.querySelector('.container');
@@ -83,6 +114,7 @@ const limitSelectEl = document.getElementById('limitSelect');
 const clearAllBtnEl = document.getElementById('clearAllBtn');
 const tableHeadEl = document.getElementById('tableHead');
 const tableBodyEl = document.getElementById('tableBody');
+const captionPopoverEl = document.getElementById('captionPopover');
 
 const searchFormEl = document.getElementById('searchForm');
 const globalSearchInputEl = document.getElementById('globalSearchInput');
@@ -97,6 +129,107 @@ const nextPageBtnEls = [...document.querySelectorAll('.next-page-btn')];
 const lastPageBtnEls = [...document.querySelectorAll('.last-page-btn')];
 
 let suggestionTimer = null;
+let judgeResizeObserver = null;
+let judgeFitRaf = null;
+let tableTooltipRaf = null;
+
+function saveLimitPreference() {
+  try {
+    localStorage.setItem(LIMIT_STORAGE_KEY, String(state.limit));
+  } catch (err) {
+    console.warn('Failed to save limit preference:', err);
+  }
+}
+
+function loadLimitPreference() {
+  try {
+    const raw = localStorage.getItem(LIMIT_STORAGE_KEY);
+    const parsed = Number.parseInt(raw || '', 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch (err) {
+    console.warn('Failed to load limit preference:', err);
+    return null;
+  }
+}
+
+function saveSessionState() {
+  try {
+    const payload = {
+      selected: {
+        years: [...state.selected.years],
+        divisions: [...state.selected.divisions],
+        corps: [...state.selected.corps],
+        tournaments: [...state.selected.tournaments],
+        captions: [...state.selected.captions],
+        judges: [...state.selected.judges],
+        searches: [...state.selected.searches],
+      },
+      judgeGroupMode: state.judgeGroupMode,
+      judgeFocusCaption: state.judgeFocusCaption,
+      limit: state.limit,
+      page: state.page,
+      sort: state.sort,
+    };
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  } catch (err) {
+    console.warn('Failed to save session state:', err);
+  }
+}
+
+function restoreSessionState() {
+  const savedLimit = loadLimitPreference();
+  if (savedLimit) {
+    state.limit = savedLimit;
+    limitSelectEl.value = String(state.limit);
+  }
+
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== 'object') return;
+
+    for (const key of Object.keys(state.selected)) {
+      if (Array.isArray(saved.selected?.[key])) {
+        state.selected[key] = new Set(saved.selected[key].map(String));
+      }
+    }
+
+    if (saved.judgeGroupMode === 'caption' || saved.judgeGroupMode === 'alpha') {
+      state.judgeGroupMode = saved.judgeGroupMode;
+    }
+    if (typeof saved.judgeFocusCaption === 'string') {
+      state.judgeFocusCaption = saved.judgeFocusCaption;
+    }
+    if (!savedLimit && Number.isFinite(Number(saved.limit)) && Number(saved.limit) > 0) {
+      state.limit = Number(saved.limit);
+      limitSelectEl.value = String(state.limit);
+    }
+    if (Number.isFinite(Number(saved.page)) && Number(saved.page) >= 1) {
+      state.page = Number(saved.page);
+    }
+    if (saved.sort?.key && (saved.sort?.dir === 'asc' || saved.sort?.dir === 'desc')) {
+      state.sort = { key: saved.sort.key, dir: saved.sort.dir };
+    }
+  } catch (err) {
+    console.warn('Failed to restore session state:', err);
+  }
+}
+
+function compareByRankMap(rankMap, a, b) {
+  const rankA = rankMap.get(String(a).trim().toLowerCase()) ?? Number.POSITIVE_INFINITY;
+  const rankB = rankMap.get(String(b).trim().toLowerCase()) ?? Number.POSITIVE_INFINITY;
+  if (rankA !== rankB) return rankA - rankB;
+  return String(a).localeCompare(String(b));
+}
+
+function compareDivisions(a, b) {
+  return compareByRankMap(DIVISION_RANKS, a, b);
+}
+
+function compareCaptions(a, b) {
+  return compareByRankMap(CAPTION_RANKS, a, b);
+}
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -107,14 +240,75 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
+function tokenizeKeywords(raw) {
+  return String(raw ?? '')
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9.]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function matchesAllKeywords(haystack, keywords) {
+  if (!keywords.length) return true;
+  const text = String(haystack ?? '').toLowerCase();
+  return keywords.every((kw) => text.includes(kw));
+}
+
 function formatDate(rawDate) {
-  if (!rawDate) return '—';
-  return String(rawDate).slice(0, 10);
+  return rawDate ? String(rawDate).slice(0, 10) : '—';
 }
 
 function formatScore(val) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
   return Number(val).toFixed(3);
+}
+
+function formatRowMetricPhrase(categoryKey, row) {
+  if (categoryKey === 'overall_rank') return row.overall_rank != null ? `Overall rank ${row.overall_rank}` : '';
+  if (categoryKey === 'caption_rank') return row.caption_rank != null ? `Caption rank ${row.caption_rank}` : '';
+  if (categoryKey === 'caption_score') {
+    const formatted = formatScore(row.caption_score);
+    return formatted !== '—' ? `Caption score ${formatted}` : '';
+  }
+  if (categoryKey === 'total_score') {
+    const formatted = formatScore(row.total_score);
+    return formatted !== '—' ? `Total score ${formatted}` : '';
+  }
+  return '';
+}
+
+function parseStrictMetricQuery(rawQuery) {
+  const normalized = String(rawQuery ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!normalized) return null;
+
+  for (const cat of METRIC_CATEGORIES) {
+    if (normalized === cat.prefix) return { category: cat, valueQuery: '' };
+    if (normalized.startsWith(`${cat.prefix} `)) {
+      return { category: cat, valueQuery: normalized.slice(cat.prefix.length).trim() };
+    }
+  }
+  return null;
+}
+
+function matchesMetricPhrase(phrase, rawQuery) {
+  const cleanPhrase = String(phrase ?? '').trim().toLowerCase();
+  if (!cleanPhrase) return false;
+
+  const strict = parseStrictMetricQuery(rawQuery);
+  if (strict) {
+    if (!cleanPhrase.startsWith(strict.category.prefix)) return false;
+    if (!strict.valueQuery) return true;
+    return cleanPhrase.slice(strict.category.prefix.length).trim().startsWith(strict.valueQuery);
+  }
+
+  const normalized = String(rawQuery ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const looksReversedMetric = METRIC_CATEGORIES.some(
+    (cat) => normalized.includes(cat.prefix) && !normalized.startsWith(cat.prefix)
+  );
+  if (looksReversedMetric) return false;
+
+  return matchesAllKeywords(cleanPhrase, tokenizeKeywords(rawQuery));
 }
 
 function getActiveColumns() {
@@ -123,45 +317,210 @@ function getActiveColumns() {
 
 function getJudgeEntries(judgeName) {
   const map = state.options.judgeCaptions || {};
-  if (Array.isArray(map[judgeName])) return map[judgeName];
-  const trimmed = String(judgeName || '').trim();
-  return Array.isArray(map[trimmed]) ? map[trimmed] : [];
+  return map[judgeName] ?? map[String(judgeName || '').trim()] ?? [];
+}
+
+function hideCaptionPopover() {
+  if (!captionPopoverEl) return;
+  captionPopoverEl.classList.remove('open');
+  captionPopoverEl.setAttribute('aria-hidden', 'true');
+}
+
+function positionCaptionPopover(anchorEl) {
+  if (!captionPopoverEl || !anchorEl) return;
+  const rect = anchorEl.getBoundingClientRect();
+  const popRect = captionPopoverEl.getBoundingClientRect();
+  const margin = 8;
+  const gap = 6;
+
+  const left = Math.min(
+    Math.max(margin, rect.right - popRect.width),
+    window.innerWidth - margin - popRect.width
+  );
+  let top = rect.top - popRect.height - gap;
+  if (top < margin) top = rect.bottom + gap;
+  if (top + popRect.height > window.innerHeight - margin) {
+    top = Math.max(margin, window.innerHeight - margin - popRect.height);
+  }
+
+  captionPopoverEl.style.left = `${Math.round(left)}px`;
+  captionPopoverEl.style.top = `${Math.round(top)}px`;
+}
+
+function showCaptionPopover(anchorEl) {
+  if (!captionPopoverEl || !anchorEl) return;
+  const entries = getJudgeEntries(anchorEl.dataset.judgeName || '');
+  if (!entries.length) {
+    hideCaptionPopover();
+    return;
+  }
+
+  const itemsHtml = entries
+    .map((entry) => {
+      const codeHtml =
+        entry.code && entry.code !== entry.name
+          ? `<span class="caption-popover-code">${escapeHtml(entry.code)}</span>`
+          : '';
+      return `<div class="caption-popover-item">${codeHtml}<span>${escapeHtml(entry.name)}</span></div>`;
+    })
+    .join('');
+
+  captionPopoverEl.innerHTML = `<div class="caption-popover-title">Captions</div><div class="caption-popover-list">${itemsHtml}</div>`;
+  captionPopoverEl.classList.add('open');
+  captionPopoverEl.setAttribute('aria-hidden', 'false');
+  positionCaptionPopover(anchorEl);
+}
+
+function syncJudgeNameTooltips(listEl) {
+  listEl.querySelectorAll('.dropdown-item').forEach((labelEl) => {
+    const nameEl = labelEl.querySelector('.judge-name');
+    if (!nameEl) return;
+    const fullName = nameEl.dataset.judgeName || '';
+    if (fullName && nameEl.scrollWidth > nameEl.clientWidth + 1) {
+      nameEl.title = fullName;
+    } else {
+      nameEl.removeAttribute('title');
+    }
+  });
+}
+
+function syncTableCellTooltips() {
+  tableBodyEl?.querySelectorAll('td').forEach((td) => {
+    const inner = td.querySelector('span');
+    const target = inner || td;
+    const text = (target.textContent || '').trim();
+    const isTruncated =
+      target.scrollWidth > target.clientWidth + 1 ||
+      td.scrollWidth > td.clientWidth + 1 ||
+      target.scrollHeight > target.clientHeight + 1;
+
+    if (isTruncated && text && text !== '—') {
+      td.title = text;
+    } else {
+      td.removeAttribute('title');
+    }
+  });
+}
+
+function fitJudgeTagsInRow(labelEl) {
+  const nameEl = labelEl.querySelector('.judge-name');
+  const tagsEl = labelEl.querySelector('.judge-caption-tags');
+  if (!nameEl || !tagsEl) return;
+
+  const entries = getJudgeEntries(tagsEl.dataset.judgeName || '');
+  if (!entries.length) {
+    tagsEl.innerHTML = '';
+    nameEl.style.maxWidth = '';
+    return;
+  }
+
+  const labels = entries.map((e) => e.code || e.name);
+  const checkbox = labelEl.querySelector('input[type="checkbox"]');
+  const checkboxWidth = checkbox ? checkbox.getBoundingClientRect().width : 14;
+  const styles = getComputedStyle(labelEl);
+  const padX = (Number.parseFloat(styles.paddingLeft) || 0) + (Number.parseFloat(styles.paddingRight) || 0);
+  const gap = Number.parseFloat(styles.columnGap || styles.gap) || 7;
+  const available = labelEl.clientWidth - padX - checkboxWidth - gap;
+  if (available <= 0) return;
+
+  const renderChips = (chips) => {
+    tagsEl.innerHTML = chips.map((t) => `<span class="judge-tag">${escapeHtml(t)}</span>`).join('');
+  };
+
+  nameEl.style.maxWidth = '';
+  renderChips(labels);
+
+  const prev = { flex: nameEl.style.flex, overflow: nameEl.style.overflow, textOverflow: nameEl.style.textOverflow };
+  nameEl.style.flex = '0 0 auto';
+  nameEl.style.overflow = 'visible';
+  nameEl.style.textOverflow = 'clip';
+  const nameNaturalWidth = nameEl.getBoundingClientRect().width;
+  Object.assign(nameEl.style, prev);
+
+  const minNameWidth = Math.min(nameNaturalWidth, 72);
+
+  for (let visibleCount = labels.length; visibleCount >= 0; visibleCount -= 1) {
+    const hiddenCount = labels.length - visibleCount;
+    const chips = hiddenCount === 0 ? labels : [...labels.slice(0, visibleCount), `+${hiddenCount}`];
+    renderChips(chips);
+
+    const tagsWidth = tagsEl.getBoundingClientRect().width;
+    const tagsGap = chips.length ? gap : 0;
+
+    if (nameNaturalWidth + tagsGap + tagsWidth <= available + 1) {
+      nameEl.style.maxWidth = '';
+      return;
+    }
+    if (hiddenCount > 0 && minNameWidth + tagsGap + tagsWidth <= available + 1) {
+      nameEl.style.maxWidth = `${Math.floor(available - tagsGap - tagsWidth)}px`;
+      return;
+    }
+  }
+
+  renderChips([`+${labels.length}`]);
+  const tagsWidth = tagsEl.getBoundingClientRect().width;
+  const maxName = available - gap - tagsWidth;
+  if (maxName >= 36) {
+    nameEl.style.maxWidth = `${Math.floor(maxName)}px`;
+  } else {
+    tagsEl.innerHTML = '';
+    nameEl.style.maxWidth = '';
+  }
+}
+
+function scheduleJudgeTagFit(listEl) {
+  if (!listEl) return;
+  cancelAnimationFrame(judgeFitRaf);
+  judgeFitRaf = requestAnimationFrame(() => {
+    listEl.querySelectorAll('.dropdown-item').forEach(fitJudgeTagsInRow);
+    syncJudgeNameTooltips(listEl);
+  });
 }
 
 function updatePaginationUI() {
   const start = state.total === 0 ? 0 : (state.page - 1) * state.limit + 1;
   const end = state.total === 0 ? 0 : Math.min(state.page * state.limit, state.total);
-
   const rangeText =
     state.total === 0
       ? 'Showing 0 results'
       : `Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${state.total.toLocaleString()}`;
   const infoText = `Page ${state.page} of ${state.totalPages}`;
 
-  for (const el of pageRangeTextEls) {
-    el.textContent = rangeText;
-  }
-  for (const el of pageInfoTextEls) {
-    el.textContent = infoText;
-  }
+  pageRangeTextEls.forEach((el) => { el.textContent = rangeText; });
+  pageInfoTextEls.forEach((el) => { el.textContent = infoText; });
 
   const atFirst = state.page <= 1;
   const atLast = state.page >= state.totalPages;
-  for (const btn of firstPageBtnEls) btn.disabled = atFirst;
-  for (const btn of prevPageBtnEls) btn.disabled = atFirst;
-  for (const btn of nextPageBtnEls) btn.disabled = atLast;
-  for (const btn of lastPageBtnEls) btn.disabled = atLast;
+  firstPageBtnEls.forEach((b) => { b.disabled = atFirst; });
+  prevPageBtnEls.forEach((b) => { b.disabled = atFirst; });
+  nextPageBtnEls.forEach((b) => { b.disabled = atLast; });
+  lastPageBtnEls.forEach((b) => { b.disabled = atLast; });
 }
 
 function goToPage(nextPage) {
   const clamped = Math.min(Math.max(nextPage, 1), state.totalPages);
   if (clamped === state.page) return;
   state.page = clamped;
+  saveSessionState();
   fetchScores();
 }
 
 function closeSearchDropdown() {
   searchDropdownEl.classList.remove('open');
+}
+
+function openSearchHelpDropdown() {
+  searchDropdownEl.innerHTML = `
+    <div class="dropdown-empty">
+      For scores and ranks, always type the name first then the score/rank (e.g. Caption score 19.800). Other keywords can be in any order.
+    </div>
+  `;
+  searchDropdownEl.classList.add('open');
+}
+
+function refreshDataAndFilters() {
+  saveSessionState();
+  return Promise.allSettled([fetchFilters(), fetchScores()]);
 }
 
 function addSearchFilter(rawTerm) {
@@ -172,7 +531,7 @@ function addSearchFilter(rawTerm) {
   globalSearchInputEl.value = '';
   closeSearchDropdown();
   renderActivePills();
-  fetchScores();
+  refreshDataAndFilters();
 }
 
 function selectSearchSuggestion(kind, rawValue) {
@@ -192,7 +551,60 @@ function selectSearchSuggestion(kind, rawValue) {
   state.page = 1;
   updateDimensionUI(dim);
   renderActivePills();
-  fetchScores();
+  refreshDataAndFilters();
+}
+
+function buildLocalSuggestions(rawQuery) {
+  const keywords = tokenizeKeywords(rawQuery);
+  if (!keywords.length) return [];
+
+  const strictMetric = parseStrictMetricQuery(rawQuery);
+  const results = [];
+  const seen = new Set();
+
+  const pushSuggestion = (value, kind) => {
+    const clean = String(value || '').trim();
+    if (!clean) return;
+    const key = `${kind}::${clean.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({ value: clean, kind });
+  };
+
+  if (strictMetric) {
+    for (const r of state.rows) {
+      const phrase = formatRowMetricPhrase(strictMetric.category.key, r);
+      if (phrase && matchesMetricPhrase(phrase, rawQuery)) {
+        pushSuggestion(phrase, strictMetric.category.label);
+      }
+    }
+    return results.slice(0, 14);
+  }
+
+  const dimPools = [
+    { list: state.options.tournaments, kind: 'Tournament' },
+    { list: state.options.corps, kind: 'Corps' },
+    { list: state.options.divisions, kind: 'Division' },
+    { list: state.options.captions, kind: 'Caption' },
+    { list: state.options.judges, kind: 'Judge' },
+  ];
+
+  for (const { list, kind } of dimPools) {
+    for (const item of list) {
+      if (matchesAllKeywords(item, keywords)) pushSuggestion(item, kind);
+    }
+  }
+
+  for (const r of state.rows) {
+    for (const cat of METRIC_CATEGORIES) {
+      const phrase = formatRowMetricPhrase(cat.key, r);
+      if (phrase && matchesMetricPhrase(phrase, rawQuery)) {
+        pushSuggestion(phrase, cat.label);
+      }
+    }
+  }
+
+  return results.slice(0, 14);
 }
 
 function renderSearchSuggestions(suggestions) {
@@ -205,12 +617,7 @@ function renderSearchSuggestions(suggestions) {
   searchDropdownEl.innerHTML = suggestions
     .map(
       (item) => `
-        <button
-          type="button"
-          class="search-suggestion"
-          data-kind="${escapeHtml(item.kind)}"
-          data-value="${escapeHtml(item.value)}"
-        >
+        <button type="button" class="search-suggestion" data-kind="${escapeHtml(item.kind)}" data-value="${escapeHtml(item.value)}">
           <span>${escapeHtml(item.value)}</span>
           <span class="search-kind">${escapeHtml(item.kind)}</span>
         </button>
@@ -219,29 +626,51 @@ function renderSearchSuggestions(suggestions) {
     .join('');
 
   searchDropdownEl.querySelectorAll('.search-suggestion').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      selectSearchSuggestion(btn.dataset.kind || '', btn.dataset.value || '');
-    });
+    btn.addEventListener('click', () => selectSearchSuggestion(btn.dataset.kind || '', btn.dataset.value || ''));
   });
-
   searchDropdownEl.classList.add('open');
 }
 
 async function fetchSearchSuggestions(rawQuery) {
   const q = rawQuery.trim();
   if (!q) {
-    closeSearchDropdown();
+    openSearchHelpDropdown();
     return;
   }
 
+  const localMatches = buildLocalSuggestions(q);
+  if (localMatches.length) renderSearchSuggestions(localMatches);
+
   try {
-    const res = await fetch(`/api/search-suggestions?q=${encodeURIComponent(q)}`);
+    const keywords = tokenizeKeywords(q);
+    const res = await fetch(
+      `/api/search-suggestions?q=${encodeURIComponent(q)}&keywords=${encodeURIComponent(keywords.join(','))}`
+    );
     if (!res.ok) return;
     const data = await res.json();
     if (globalSearchInputEl.value.trim() !== q) return;
-    renderSearchSuggestions(data.suggestions || []);
+
+    const strictMetric = parseStrictMetricQuery(q);
+    const apiSuggestions = (Array.isArray(data.suggestions) ? data.suggestions : []).filter((item) => {
+      const isMetric = METRIC_CATEGORIES.some((m) => m.label === item.kind);
+      if (isMetric) return matchesMetricPhrase(item.value, q);
+      if (strictMetric) return false;
+      return matchesAllKeywords(`${item.kind} ${item.value}`, keywords);
+    });
+
+    const merged = [];
+    const seen = new Set();
+    for (const item of [...apiSuggestions, ...localMatches]) {
+      const key = `${item.kind}::${String(item.value).toLowerCase()}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(item);
+      }
+    }
+    renderSearchSuggestions(merged.slice(0, 14));
   } catch (err) {
     console.error('Failed to fetch suggestions:', err);
+    if (!localMatches.length) renderSearchSuggestions([]);
   }
 }
 
@@ -249,36 +678,35 @@ function scheduleSearchSuggestions(rawQuery) {
   clearTimeout(suggestionTimer);
   const trimmed = String(rawQuery || '').trim();
   if (!trimmed) {
-    closeSearchDropdown();
+    openSearchHelpDropdown();
     return;
   }
-  suggestionTimer = setTimeout(() => fetchSearchSuggestions(trimmed), 120);
+  suggestionTimer = setTimeout(() => fetchSearchSuggestions(trimmed), 100);
 }
 
 function syncJudgeSubbar() {
-  const judgeModeHintEl = document.getElementById('judgeModeHint');
-  const judgeFocusResetEl = document.getElementById('judgeFocusReset');
-  if (!judgeModeHintEl) return;
+  const hintEl = document.getElementById('judgeModeHint');
+  const resetEl = document.getElementById('judgeFocusReset');
+  if (!hintEl) return;
 
   if (state.judgeGroupMode !== 'caption') {
-    judgeModeHintEl.textContent = 'Alphabetical list';
-    if (judgeFocusResetEl) judgeFocusResetEl.hidden = true;
+    hintEl.textContent = 'Alphabetical list';
+    if (resetEl) resetEl.hidden = true;
     return;
   }
 
   if (state.search.judges) {
-    judgeModeHintEl.textContent = `Matching "${state.search.judges}"`;
-    if (judgeFocusResetEl) judgeFocusResetEl.hidden = !state.judgeFocusCaption;
+    hintEl.textContent = `Matching "${state.search.judges}"`;
+    if (resetEl) resetEl.hidden = !state.judgeFocusCaption;
     return;
   }
 
   if (state.judgeFocusCaption) {
-    const label = state.judgeFocusCaption === '__OTHER__' ? 'Other' : state.judgeFocusCaption;
-    judgeModeHintEl.textContent = `Showing ${label}`;
-    if (judgeFocusResetEl) judgeFocusResetEl.hidden = false;
+    hintEl.textContent = `Showing ${state.judgeFocusCaption === '__OTHER__' ? 'Other' : state.judgeFocusCaption}`;
+    if (resetEl) resetEl.hidden = false;
   } else {
-    judgeModeHintEl.textContent = 'Click or search a caption to isolate';
-    if (judgeFocusResetEl) judgeFocusResetEl.hidden = true;
+    hintEl.textContent = 'Click or search a caption to isolate';
+    if (resetEl) resetEl.hidden = true;
   }
 }
 
@@ -292,19 +720,8 @@ function buildDropdowns() {
       <div class="dropdown-panel">
         <div class="dropdown-search-wrap">
           <div class="dropdown-search-box">
-            <input
-              type="search"
-              class="dropdown-search"
-              placeholder="Filter ${label.toLowerCase()}..."
-              data-search="${key}"
-            />
-            <button
-              type="button"
-              class="dropdown-search-clear"
-              data-search-clear="${key}"
-              aria-label="Clear ${label.toLowerCase()} search"
-              title="Clear search"
-            >&times;</button>
+            <input type="search" class="dropdown-search" placeholder="Filter ${label.toLowerCase()}..." data-search="${key}" />
+            <button type="button" class="dropdown-search-clear" data-search-clear="${key}" aria-label="Clear ${label.toLowerCase()} search" title="Clear search">&times;</button>
           </div>
           <button type="button" class="dropdown-clear-one" data-clear-one="${key}">Clear</button>
         </div>
@@ -331,13 +748,14 @@ function buildDropdowns() {
       e.stopPropagation();
       const dropdown = btn.closest('.dropdown');
       const wasOpen = dropdown.classList.contains('open');
-
       closeAllDropdowns();
       if (!wasOpen) {
         dropdown.classList.add('open');
         btn.setAttribute('aria-expanded', 'true');
-        const input = dropdown.querySelector('.dropdown-search');
-        if (input) input.focus();
+        if (dropdown.dataset.dimension === 'judges') {
+          scheduleJudgeTagFit(dropdown.querySelector('[data-list="judges"]'));
+        }
+        dropdown.querySelector('.dropdown-search')?.focus();
       }
     });
   });
@@ -345,6 +763,20 @@ function buildDropdowns() {
   filterBarEl.querySelectorAll('.dropdown-panel').forEach((panel) => {
     panel.addEventListener('click', (e) => e.stopPropagation());
   });
+
+  const judgeListEl = filterBarEl.querySelector('[data-list="judges"]');
+  if (judgeListEl) {
+    judgeListEl.addEventListener('scroll', hideCaptionPopover, { passive: true });
+    if (typeof ResizeObserver !== 'undefined') {
+      judgeResizeObserver?.disconnect();
+      judgeResizeObserver = new ResizeObserver(() => {
+        if (judgeListEl.closest('.dropdown')?.classList.contains('open')) {
+          scheduleJudgeTagFit(judgeListEl);
+        }
+      });
+      judgeResizeObserver.observe(judgeListEl);
+    }
+  }
 
   filterBarEl.querySelectorAll('.dropdown-search').forEach((input) => {
     input.addEventListener('input', (e) => {
@@ -375,82 +807,54 @@ function buildDropdowns() {
       state.page = 1;
       updateDimensionUI(dim);
       renderActivePills();
-      fetchScores();
+      refreshDataAndFilters();
     });
   });
 
-  const judgeModeToggleEl = document.getElementById('judgeModeToggle');
-  const judgeFocusResetEl = document.getElementById('judgeFocusReset');
-  if (judgeModeToggleEl) {
-    judgeModeToggleEl.addEventListener('click', () => {
-      state.judgeGroupMode = state.judgeGroupMode === 'caption' ? 'alpha' : 'caption';
-      if (state.judgeGroupMode !== 'caption') {
-        state.judgeFocusCaption = '';
-      }
-      const isCaption = state.judgeGroupMode === 'caption';
-      judgeModeToggleEl.classList.toggle('active', isCaption);
-      judgeModeToggleEl.textContent = isCaption ? 'By Caption' : 'A–Z';
-      syncJudgeSubbar();
-      renderDropdownList('judges');
-    });
-  }
-  if (judgeFocusResetEl) {
-    judgeFocusResetEl.addEventListener('click', () => {
-      state.judgeFocusCaption = '';
-      syncJudgeSubbar();
-      renderDropdownList('judges');
-    });
-  }
+  const modeToggleEl = document.getElementById('judgeModeToggle');
+  const focusResetEl = document.getElementById('judgeFocusReset');
+  modeToggleEl?.addEventListener('click', () => {
+    state.judgeGroupMode = state.judgeGroupMode === 'caption' ? 'alpha' : 'caption';
+    if (state.judgeGroupMode !== 'caption') state.judgeFocusCaption = '';
+    const isCaption = state.judgeGroupMode === 'caption';
+    modeToggleEl.classList.toggle('active', isCaption);
+    modeToggleEl.textContent = isCaption ? 'By Caption' : 'A–Z';
+    saveSessionState();
+    syncJudgeSubbar();
+    renderDropdownList('judges');
+  });
+  focusResetEl?.addEventListener('click', () => {
+    state.judgeFocusCaption = '';
+    saveSessionState();
+    syncJudgeSubbar();
+    renderDropdownList('judges');
+  });
 
   document.addEventListener('click', closeAllDropdowns);
+  window.addEventListener('scroll', hideCaptionPopover, { passive: true });
 }
 
 function closeAllDropdowns() {
+  hideCaptionPopover();
   filterBarEl.querySelectorAll('.dropdown.open').forEach((dropdown) => {
     dropdown.classList.remove('open');
-    const btn = dropdown.querySelector('.dropdown-btn');
-    if (btn) btn.setAttribute('aria-expanded', 'false');
+    dropdown.querySelector('.dropdown-btn')?.setAttribute('aria-expanded', 'false');
   });
 }
 
 function renderJudgeTagsHtml(judgeName) {
   const entries = getJudgeEntries(judgeName);
   if (!entries.length) return '';
-
-  const allCaptionsTitle = entries.map((e) => e.name).join(', ');
-  const groupTitleAttr = entries.length >= 2 ? ` title="${escapeHtml(allCaptionsTitle)}"` : '';
-
-  if (entries.length === 1) {
-    const entry = entries[0];
-    const label = entry.code || entry.name;
-    return `<span class="judge-caption-tags"><span class="judge-tag" title="${escapeHtml(entry.name)}">${escapeHtml(label)}</span></span>`;
-  }
-
-  if (entries.length === 2) {
-    const tags = entries.map((entry) => {
-      const label = entry.code || entry.name;
-      return `<span class="judge-tag" title="${escapeHtml(allCaptionsTitle)}">${escapeHtml(label)}</span>`;
-    });
-    return `<span class="judge-caption-tags"${groupTitleAttr}>${tags.join('')}</span>`;
-  }
-
-  const first = entries[0];
-  const firstLabel = first.code || first.name;
-  const remaining = entries.length - 1;
-  return `
-    <span class="judge-caption-tags"${groupTitleAttr}>
-      <span class="judge-tag" title="${escapeHtml(allCaptionsTitle)}">${escapeHtml(firstLabel)}</span>
-      <span class="judge-tag" title="${escapeHtml(allCaptionsTitle)}">+${remaining}</span>
-    </span>
-  `;
+  const tags = entries.map((e) => `<span class="judge-tag">${escapeHtml(e.code || e.name)}</span>`);
+  return `<span class="judge-caption-tags" data-judge-name="${escapeHtml(judgeName)}">${tags.join('')}</span>`;
 }
 
 function renderJudgeItemHtml(judgeName, selectedSet) {
   const checked = selectedSet.has(judgeName) ? 'checked' : '';
   return `
-    <label class="dropdown-item" title="${escapeHtml(judgeName)}">
+    <label class="dropdown-item">
       <input type="checkbox" value="${escapeHtml(judgeName)}" ${checked} />
-      <span class="judge-name" title="${escapeHtml(judgeName)}">${escapeHtml(judgeName)}</span>
+      <span class="judge-name" data-judge-name="${escapeHtml(judgeName)}">${escapeHtml(judgeName)}</span>
       ${renderJudgeTagsHtml(judgeName)}
     </label>
   `;
@@ -460,11 +864,8 @@ function bindCheckboxSync(listEl, dim, selectedSet) {
   listEl.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
     checkbox.addEventListener('change', (e) => {
       const val = e.target.value;
-      if (e.target.checked) {
-        selectedSet.add(val);
-      } else {
-        selectedSet.delete(val);
-      }
+      if (e.target.checked) selectedSet.add(val);
+      else selectedSet.delete(val);
 
       if (dim === 'judges') {
         listEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
@@ -475,23 +876,33 @@ function bindCheckboxSync(listEl, dim, selectedSet) {
       state.page = 1;
       updateBadge(dim);
       renderActivePills();
-      fetchScores();
+      refreshDataAndFilters();
     });
   });
+
+  if (dim === 'judges') {
+    listEl.querySelectorAll('.judge-caption-tags[data-judge-name]').forEach((tagGroup) => {
+      tagGroup.addEventListener('pointerenter', () => showCaptionPopover(tagGroup));
+      tagGroup.addEventListener('pointermove', () => positionCaptionPopover(tagGroup));
+      tagGroup.addEventListener('pointerleave', hideCaptionPopover);
+    });
+    scheduleJudgeTagFit(listEl);
+  }
 }
 
 function renderDropdownList(dim) {
   const listEl = filterBarEl.querySelector(`[data-list="${dim}"]`);
   if (!listEl) return;
 
-  const query = state.search[dim];
-  const allOptions = state.options[dim] || [];
-  const selectedSet = state.selected[dim];
-
   if (dim === 'judges') {
+    hideCaptionPopover();
     syncJudgeSubbar();
   }
 
+  const query = state.search[dim];
+  const keywords = tokenizeKeywords(query);
+  const allOptions = state.options[dim] || [];
+  const selectedSet = state.selected[dim];
   const hasJudgeGroups = Object.keys(state.options.judgeCaptions || {}).length > 0;
 
   if (dim === 'judges' && state.judgeGroupMode === 'caption' && hasJudgeGroups) {
@@ -511,59 +922,43 @@ function renderDropdownList(dim) {
           captionCodes.set(entry.name, new Set());
         }
         groups.get(entry.name).push(judgeName);
-        if (entry.code) {
-          captionCodes.get(entry.name).add(String(entry.code).toLowerCase());
-        }
+        if (entry.code) captionCodes.get(entry.name).add(String(entry.code).toLowerCase());
       }
     }
 
     const matchingCaptions = new Set();
     let otherMatchesQuery = false;
-
-    if (query) {
-      for (const captionName of groups.keys()) {
-        const nameMatch = captionName.toLowerCase().includes(query);
-        const codeMatch = [...(captionCodes.get(captionName) || [])].some((c) => c.includes(query));
-        if (nameMatch || codeMatch) {
+    if (keywords.length) {
+      for (const [captionName, codes] of captionCodes.entries()) {
+        const haystack = `${captionName} ${[...codes].join(' ')}`;
+        if (matchesAllKeywords(haystack, keywords)) {
           matchingCaptions.add(captionName);
         }
       }
-      if ('other'.includes(query) && ungrouped.length) {
-        otherMatchesQuery = true;
-      }
+      if (matchesAllKeywords('other', keywords) && ungrouped.length) otherMatchesQuery = true;
     }
 
     const focusedCaption = state.judgeFocusCaption;
-    const hasCaptionSearchMatch = matchingCaptions.size > 0 || otherMatchesQuery;
+    const hasCaptionMatch = matchingCaptions.size > 0 || otherMatchesQuery;
 
     const sortedCaptions = [...groups.keys()]
       .filter((name) => {
         if (focusedCaption && name !== focusedCaption) return false;
-        if (!query) return true;
-        if (hasCaptionSearchMatch) {
-          if (matchingCaptions.has(name)) return true;
-          return groups.get(name).some((j) => j.toLowerCase().includes(query));
-        }
-        return groups.get(name).some((j) => j.toLowerCase().includes(query));
+        if (!keywords.length) return true;
+        const hasMatchingJudge = groups.get(name).some((j) => matchesAllKeywords(j, keywords));
+        return hasCaptionMatch ? matchingCaptions.has(name) || hasMatchingJudge : hasMatchingJudge;
       })
       .sort((a, b) => a.localeCompare(b));
 
     const sections = sortedCaptions.map((captionName) => {
-      const captionMatched = query && matchingCaptions.has(captionName);
-      const judgesInCaption = groups.get(captionName).filter((j) => {
-        if (!query) return true;
-        if (captionMatched) return true;
-        return j.toLowerCase().includes(query);
-      });
+      const captionMatched = keywords.length > 0 && matchingCaptions.has(captionName);
+      const judgesInCaption = groups
+        .get(captionName)
+        .filter((j) => !keywords.length || captionMatched || matchesAllKeywords(j, keywords));
       const isFocused = focusedCaption === captionName;
 
       return `
-        <button
-          type="button"
-          class="dropdown-group-header${isFocused ? ' focused' : ''}"
-          data-focus-caption="${escapeHtml(captionName)}"
-          title="${isFocused ? 'Click to show all captions' : 'Click to show only this caption'}"
-        >
+        <button type="button" class="dropdown-group-header${isFocused ? ' focused' : ''}" data-focus-caption="${escapeHtml(captionName)}">
           <span>${escapeHtml(captionName)}</span>
           <span class="dropdown-group-count">${judgesInCaption.length}</span>
         </button>
@@ -571,20 +966,13 @@ function renderDropdownList(dim) {
       `;
     });
 
-    const filteredUngrouped = ungrouped.filter((j) => {
-      if (!query) return true;
-      return otherMatchesQuery || j.toLowerCase().includes(query);
-    });
-
+    const filteredUngrouped = ungrouped.filter(
+      (j) => !keywords.length || otherMatchesQuery || matchesAllKeywords(j, keywords)
+    );
     if (filteredUngrouped.length && (!focusedCaption || focusedCaption === '__OTHER__')) {
       const isFocused = focusedCaption === '__OTHER__';
       sections.push(`
-        <button
-          type="button"
-          class="dropdown-group-header${isFocused ? ' focused' : ''}"
-          data-focus-caption="__OTHER__"
-          title="${isFocused ? 'Click to show all captions' : 'Click to show only uncategorized judges'}"
-        >
+        <button type="button" class="dropdown-group-header${isFocused ? ' focused' : ''}" data-focus-caption="__OTHER__">
           <span>Other</span>
           <span class="dropdown-group-count">${filteredUngrouped.length}</span>
         </button>
@@ -598,11 +986,11 @@ function renderDropdownList(dim) {
     }
 
     listEl.innerHTML = sections.join('');
-
     listEl.querySelectorAll('.dropdown-group-header[data-focus-caption]').forEach((headerBtn) => {
       headerBtn.addEventListener('click', () => {
         const caption = headerBtn.dataset.focusCaption || '';
         state.judgeFocusCaption = state.judgeFocusCaption === caption ? '' : caption;
+        saveSessionState();
         listEl.scrollTop = 0;
         renderDropdownList('judges');
       });
@@ -612,8 +1000,8 @@ function renderDropdownList(dim) {
     return;
   }
 
-  const filtered = query
-    ? allOptions.filter((opt) => String(opt).toLowerCase().includes(query))
+  const filtered = keywords.length
+    ? allOptions.filter((opt) => matchesAllKeywords(opt, keywords))
     : allOptions;
 
   if (!filtered.length) {
@@ -624,9 +1012,7 @@ function renderDropdownList(dim) {
   listEl.innerHTML = filtered
     .map((opt) => {
       const strVal = String(opt);
-      if (dim === 'judges') {
-        return renderJudgeItemHtml(strVal, selectedSet);
-      }
+      if (dim === 'judges') return renderJudgeItemHtml(strVal, selectedSet);
       const checked = selectedSet.has(strVal) ? 'checked' : '';
       return `
         <label class="dropdown-item" title="${escapeHtml(strVal)}">
@@ -680,23 +1066,21 @@ function renderActivePills() {
 
   activePillsEl.querySelectorAll('button[data-remove-dim]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const dim = btn.dataset.removeDim;
-      const val = btn.dataset.removeVal;
-      state.selected[dim].delete(val);
+      const { removeDim, removeVal } = btn.dataset;
+      state.selected[removeDim].delete(removeVal);
       state.page = 1;
-      updateDimensionUI(dim);
+      updateDimensionUI(removeDim);
       renderActivePills();
-      fetchScores();
+      refreshDataAndFilters();
     });
   });
 
   activePillsEl.querySelectorAll('button[data-remove-search]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const term = btn.dataset.removeSearch;
-      state.selected.searches.delete(term);
+      state.selected.searches.delete(btn.dataset.removeSearch);
       state.page = 1;
       renderActivePills();
-      fetchScores();
+      refreshDataAndFilters();
     });
   });
 }
@@ -706,24 +1090,16 @@ function handleSortClick(colKey) {
     state.sort.dir = state.sort.dir === 'asc' ? 'desc' : 'asc';
   } else {
     state.sort.key = colKey;
-    const defaultDesc =
-      colKey === 'date' ||
-      colKey === 'year' ||
-      colKey === 'total_score' ||
-      colKey === 'caption_score';
-    state.sort.dir = defaultDesc ? 'desc' : 'asc';
+    state.sort.dir = ['date', 'year', 'total_score', 'caption_score'].includes(colKey) ? 'desc' : 'asc';
   }
   state.page = 1;
+  saveSessionState();
   fetchScores();
 }
 
 function renderTable() {
   const columns = getActiveColumns();
-  const rowsToRender = state.rows;
-
-  const colgroupHtml = `<colgroup>${columns
-    .map((col) => `<col style="width: ${escapeHtml(col.width || 'auto')}" />`)
-    .join('')}</colgroup>`;
+  const colgroupHtml = `<colgroup>${columns.map((c) => `<col style="width: ${escapeHtml(c.width)}" />`).join('')}</colgroup>`;
 
   tableHeadEl.innerHTML = `
     ${colgroupHtml}
@@ -732,11 +1108,9 @@ function renderTable() {
         .map((col) => {
           const isActive = state.sort.key === col.key;
           const arrow = isActive ? (state.sort.dir === 'asc' ? '▲' : '▼') : '↕';
-          const classes = ['sortable'];
-          if (col.numericClass) classes.push('num');
-          if (isActive) classes.push('active');
+          const classes = ['sortable', col.numericClass && 'num', isActive && 'active'].filter(Boolean).join(' ');
           return `
-            <th class="${classes.join(' ')}" data-sort-key="${col.key}" title="Sort by ${escapeHtml(col.label)}">
+            <th class="${classes}" data-sort-key="${col.key}" title="Sort by ${escapeHtml(col.label)}">
               <span>
                 <span class="th-label">${escapeHtml(col.label)}</span>
                 <span class="sort-arrow">${arrow}</span>
@@ -752,73 +1126,107 @@ function renderTable() {
     th.addEventListener('click', () => handleSortClick(th.dataset.sortKey));
   });
 
-  if (!rowsToRender.length) {
+  if (!state.rows.length) {
     tableBodyEl.innerHTML = `<tr><td colspan="${columns.length}" class="empty-state">No scores matched the selected filters.</td></tr>`;
     return;
   }
 
-  if (state.showCaptionColumns) {
-    tableBodyEl.innerHTML = rowsToRender
-      .map((r) => `
-        <tr>
-          <td title="${escapeHtml(r.year)}">${escapeHtml(r.year)}</td>
-          <td title="${escapeHtml(formatDate(r.date))}">${escapeHtml(formatDate(r.date))}</td>
-          <td class="tournament-cell" title="${escapeHtml(r.tournament)}"><span>${escapeHtml(r.tournament)}</span></td>
-          <td title="${escapeHtml(r.corps_name)}">${escapeHtml(r.corps_name)}</td>
-          <td title="${escapeHtml(r.caption_name || '—')}">${escapeHtml(r.caption_name || '—')}</td>
-          <td title="${escapeHtml(r.judge_name || '—')}">${escapeHtml(r.judge_name || '—')}</td>
-          <td class="num">${formatScore(r.caption_score)}</td>
-          <td class="num">${r.caption_rank ?? '—'}</td>
-          <td class="num">${formatScore(r.total_score)}</td>
-          <td class="num">${r.overall_rank ?? '—'}</td>
-        </tr>
-      `)
-      .join('');
-  } else {
-    tableBodyEl.innerHTML = rowsToRender
-      .map((r) => `
-        <tr>
-          <td title="${escapeHtml(r.year)}">${escapeHtml(r.year)}</td>
-          <td title="${escapeHtml(formatDate(r.date))}">${escapeHtml(formatDate(r.date))}</td>
-          <td class="tournament-cell" title="${escapeHtml(r.tournament)}"><span>${escapeHtml(r.tournament)}</span></td>
-          <td title="${escapeHtml(r.corps_name)}">${escapeHtml(r.corps_name)}</td>
-          <td title="${escapeHtml(r.division_name || '—')}">${escapeHtml(r.division_name || '—')}</td>
-          <td class="num">${formatScore(r.total_score)}</td>
-          <td class="num">${r.overall_rank ?? '—'}</td>
-        </tr>
-      `)
-      .join('');
-  }
+  tableBodyEl.innerHTML = state.rows
+    .map((r) =>
+      state.showCaptionColumns
+        ? `
+          <tr>
+            <td>${escapeHtml(r.year)}</td>
+            <td>${escapeHtml(formatDate(r.date))}</td>
+            <td class="tournament-cell"><span>${escapeHtml(r.tournament)}</span></td>
+            <td>${escapeHtml(r.corps_name)}</td>
+            <td>${escapeHtml(r.caption_name || '—')}</td>
+            <td>${escapeHtml(r.judge_name || '—')}</td>
+            <td class="num">${formatScore(r.caption_score)}</td>
+            <td class="num">${r.caption_rank ?? '—'}</td>
+            <td class="num">${formatScore(r.total_score)}</td>
+            <td class="num">${r.overall_rank ?? '—'}</td>
+          </tr>
+        `
+        : `
+          <tr>
+            <td>${escapeHtml(r.year)}</td>
+            <td>${escapeHtml(formatDate(r.date))}</td>
+            <td class="tournament-cell"><span>${escapeHtml(r.tournament)}</span></td>
+            <td>${escapeHtml(r.corps_name)}</td>
+            <td>${escapeHtml(r.division_name || '—')}</td>
+            <td class="num">${formatScore(r.total_score)}</td>
+            <td class="num">${r.overall_rank ?? '—'}</td>
+          </tr>
+        `
+    )
+    .join('');
+
+  cancelAnimationFrame(tableTooltipRaf);
+  tableTooltipRaf = requestAnimationFrame(syncTableCellTooltips);
 }
 
-async function fetchScores() {
+function buildFilterParams(includePagination = false) {
   const params = new URLSearchParams();
-
   for (const { key } of DIMENSIONS) {
     const values = [...state.selected[key]];
-    if (values.length) {
-      params.set(key, values.join(','));
-    }
+    if (values.length) params.set(key, values.join(','));
   }
-  params.set('limit', String(state.limit));
-  params.set('page', String(state.page));
-  params.set('sortBy', state.sort.key);
-  params.set('sortDir', state.sort.dir);
   if (state.selected.searches.size) {
     params.set('searches', [...state.selected.searches].join(','));
   }
+  if (includePagination) {
+    params.set('limit', String(state.limit));
+    params.set('page', String(state.page));
+    params.set('sortBy', state.sort.key);
+    params.set('sortDir', state.sort.dir);
+  }
+  return params;
+}
 
+async function fetchFilters() {
+  const res = await fetch(`/api/filters?${buildFilterParams().toString()}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const filters = await res.json();
+
+  for (const { key } of DIMENSIONS) {
+    const merged = new Set([
+      ...(Array.isArray(filters[key]) ? filters[key].map(String) : []),
+      ...[...state.selected[key]].map(String),
+    ]);
+    state.options[key] =
+      key === 'years'
+        ? [...merged].sort((a, b) => Number(b) - Number(a))
+        : key === 'divisions'
+          ? [...merged].sort(compareDivisions)
+          : key === 'captions'
+            ? [...merged].sort(compareCaptions)
+            : [...merged].sort((a, b) => a.localeCompare(b));
+  }
+
+  state.options.judgeCaptions =
+    filters.judgeCaptions && typeof filters.judgeCaptions === 'object' ? filters.judgeCaptions : {};
+
+  if (state.judgeFocusCaption && state.judgeFocusCaption !== '__OTHER__') {
+    const stillExists = Object.values(state.options.judgeCaptions).some(
+      (entries) => Array.isArray(entries) && entries.some((e) => e.name === state.judgeFocusCaption)
+    );
+    if (!stillExists) state.judgeFocusCaption = '';
+  }
+
+  DIMENSIONS.forEach(({ key }) => renderDropdownList(key));
+}
+
+async function fetchScores() {
   state.showCaptionColumns =
     state.selected.captions.size > 0 ||
     state.selected.judges.size > 0 ||
     state.selected.searches.size > 0;
-
   containerEl?.classList.toggle('caption-mode', state.showCaptionColumns);
-
   statusTextEl.textContent = 'Querying...';
 
   try {
-    const res = await fetch(`/api/scores?${params.toString()}`);
+    const res = await fetch(`/api/scores?${buildFilterParams(true).toString()}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
 
@@ -827,6 +1235,7 @@ async function fetchScores() {
     state.totalPages = data.totalPages ?? 1;
     state.page = data.page ?? 1;
 
+    saveSessionState();
     renderTable();
     updatePaginationUI();
     statusTextEl.textContent = `${state.total.toLocaleString()} total ${state.total === 1 ? 'result' : 'results'}`;
@@ -838,45 +1247,51 @@ async function fetchScores() {
 
 async function init() {
   buildDropdowns();
+  restoreSessionState();
 
-  globalSearchInputEl.addEventListener('input', (e) => {
-    scheduleSearchSuggestions(e.target.value);
-  });
+  const modeToggleEl = document.getElementById('judgeModeToggle');
+  if (modeToggleEl) {
+    const isCaption = state.judgeGroupMode === 'caption';
+    modeToggleEl.classList.toggle('active', isCaption);
+    modeToggleEl.textContent = isCaption ? 'By Caption' : 'A–Z';
+  }
+  DIMENSIONS.forEach(({ key }) => updateBadge(key));
+  renderActivePills();
 
-  globalSearchInputEl.addEventListener('focus', (e) => {
-    if (e.target.value.trim()) {
-      scheduleSearchSuggestions(e.target.value);
-    }
-  });
-
+  globalSearchInputEl.addEventListener('input', (e) => scheduleSearchSuggestions(e.target.value));
+  globalSearchInputEl.addEventListener('focus', (e) => scheduleSearchSuggestions(e.target.value));
   searchFormEl.addEventListener('submit', (e) => {
     e.preventDefault();
     addSearchFilter(globalSearchInputEl.value);
   });
-
   clearSearchBtnEl.addEventListener('click', () => {
     clearTimeout(suggestionTimer);
     globalSearchInputEl.value = '';
     globalSearchInputEl.focus();
-    closeSearchDropdown();
+    openSearchHelpDropdown();
   });
 
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#searchWrap')) {
-      closeSearchDropdown();
-    }
+    if (!e.target.closest('#searchWrap')) closeSearchDropdown();
+  });
+
+  window.addEventListener('resize', () => {
+    cancelAnimationFrame(tableTooltipRaf);
+    tableTooltipRaf = requestAnimationFrame(syncTableCellTooltips);
   });
 
   limitSelectEl.addEventListener('change', (e) => {
     state.limit = Number.parseInt(e.target.value, 10) || 100;
     state.page = 1;
+    saveLimitPreference();
+    saveSessionState();
     fetchScores();
   });
 
-  for (const btn of firstPageBtnEls) btn.addEventListener('click', () => goToPage(1));
-  for (const btn of prevPageBtnEls) btn.addEventListener('click', () => goToPage(state.page - 1));
-  for (const btn of nextPageBtnEls) btn.addEventListener('click', () => goToPage(state.page + 1));
-  for (const btn of lastPageBtnEls) btn.addEventListener('click', () => goToPage(state.totalPages));
+  firstPageBtnEls.forEach((b) => b.addEventListener('click', () => goToPage(1)));
+  prevPageBtnEls.forEach((b) => b.addEventListener('click', () => goToPage(state.page - 1)));
+  nextPageBtnEls.forEach((b) => b.addEventListener('click', () => goToPage(state.page + 1)));
+  lastPageBtnEls.forEach((b) => b.addEventListener('click', () => goToPage(state.totalPages)));
 
   clearAllBtnEl.addEventListener('click', () => {
     for (const { key } of DIMENSIONS) {
@@ -889,32 +1304,18 @@ async function init() {
     state.judgeFocusCaption = '';
     clearTimeout(suggestionTimer);
     state.selected.searches.clear();
-    state.search.searches = '';
     globalSearchInputEl.value = '';
     closeSearchDropdown();
     state.page = 1;
+    try {
+      sessionStorage.removeItem(STORAGE_KEY);
+    } catch {}
     renderActivePills();
-    fetchScores();
+    refreshDataAndFilters();
   });
 
   try {
-    const res = await fetch('/api/filters');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const filters = await res.json();
-
-    for (const { key } of DIMENSIONS) {
-      state.options[key] = Array.isArray(filters[key]) ? filters[key] : [];
-    }
-    state.options.judgeCaptions =
-      filters.judgeCaptions && typeof filters.judgeCaptions === 'object'
-        ? filters.judgeCaptions
-        : {};
-
-    for (const { key } of DIMENSIONS) {
-      renderDropdownList(key);
-    }
-
-    await fetchScores();
+    await refreshDataAndFilters();
   } catch (err) {
     console.error('Failed to initialize filters:', err);
     statusTextEl.textContent = 'Failed to load filters';

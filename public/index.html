@@ -241,7 +241,7 @@
 
     .controls-row {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 14px;
     }
@@ -578,6 +578,57 @@
       color: var(--accent);
     }
 
+    .caption-popover {
+      position: fixed;
+      z-index: 120;
+      pointer-events: none;
+      max-width: 300px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #0b1220;
+      border: 1px solid var(--accent);
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55), 0 0 0 2px var(--accent-bg);
+      color: var(--text);
+      font-size: 0.78rem;
+      line-height: 1.35;
+      opacity: 0;
+      transform: translateY(2px);
+      transition: opacity 0.07s ease, transform 0.07s ease;
+    }
+
+    .caption-popover.open {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .caption-popover-title {
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+
+    .caption-popover-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .caption-popover-item {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      white-space: nowrap;
+    }
+
+    .caption-popover-code {
+      color: var(--accent);
+      font-weight: 600;
+      font-size: 0.72rem;
+    }
+
     .dropdown-empty {
       padding: 12px;
       color: var(--muted);
@@ -831,6 +882,10 @@
         padding: 16px 10px 36px;
       }
 
+      .controls-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
       th,
       td,
       .container.caption-mode th,
@@ -843,6 +898,12 @@
       th {
         font-size: 0.68rem;
         letter-spacing: 0.02em;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .controls-row {
+        grid-template-columns: 1fr;
       }
     }
   </style>
@@ -936,6 +997,8 @@
       </div>
     </section>
   </div>
+
+  <div class="caption-popover" id="captionPopover" role="tooltip" aria-hidden="true"></div>
 
   <script type="module" src="/app.js"></script>
 </body>
