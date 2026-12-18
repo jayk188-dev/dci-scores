@@ -296,6 +296,33 @@
       letter-spacing: 0.04em;
     }
 
+    th.sortable {
+      cursor: pointer;
+      user-select: none;
+      transition: color 0.15s ease, background 0.15s ease;
+    }
+
+    th.sortable:hover {
+      color: var(--text);
+      background: rgba(56, 189, 248, 0.08);
+    }
+
+    th.sortable.active {
+      color: var(--accent);
+    }
+
+    .sort-arrow {
+      display: inline-block;
+      margin-left: 5px;
+      font-size: 0.72rem;
+      opacity: 0.45;
+    }
+
+    th.sortable.active .sort-arrow {
+      opacity: 1;
+      color: var(--accent);
+    }
+
     tbody tr:hover {
       background: var(--surface-hover);
     }

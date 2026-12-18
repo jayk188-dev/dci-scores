@@ -6,6 +6,30 @@ const DIMENSIONS = [
   { key: 'judges', label: 'Judges' },
 ];
 
+const COLUMNS_OVERALL = [
+  { key: 'year', label: 'Year', type: 'number' },
+  { key: 'date', label: 'Date', type: 'date' },
+  { key: 'tournament', label: 'Tournament', type: 'string' },
+  { key: 'corps_name', label: 'Corps', type: 'string' },
+  { key: 'division_name', label: 'Division', type: 'string' },
+  { key: 'round', label: 'Round', type: 'string' },
+  { key: 'total_score', label: 'Total Score', type: 'number', numericClass: true },
+  { key: 'overall_rank', label: 'Rank', type: 'number', numericClass: true },
+];
+
+const COLUMNS_CAPTION = [
+  { key: 'year', label: 'Year', type: 'number' },
+  { key: 'date', label: 'Date', type: 'date' },
+  { key: 'tournament', label: 'Tournament', type: 'string' },
+  { key: 'corps_name', label: 'Corps', type: 'string' },
+  { key: 'caption_name', label: 'Caption', type: 'string' },
+  { key: 'judge_name', label: 'Judge', type: 'string' },
+  { key: 'caption_score', label: 'Caption Score', type: 'number', numericClass: true },
+  { key: 'caption_rank', label: 'Caption Rank', type: 'number', numericClass: true },
+  { key: 'total_score', label: 'Total Score', type: 'number', numericClass: true },
+  { key: 'overall_rank', label: 'Overall Rank', type: 'number', numericClass: true },
+];
+
 const state = {
   options: {
     years: [],
@@ -29,6 +53,12 @@ const state = {
     judges: '',
   },
   limit: 250,
+  rows: [],
+  showCaptionColumns: false,
+  sort: {
+    key: 'date',
+    dir: 'desc',
+  },
 };
 
 const filterBarEl = document.getElementById('filterBar');
@@ -56,6 +86,45 @@ function formatDate(rawDate) {
 function formatScore(val) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
   return Number(val).toFixed(3);
+}
+
+function getActiveColumns() {
+  return state.showCaptionColumns ? COLUMNS_CAPTION : COLUMNS_OVERALL;
+}
+
+function sortRows(rows) {
+  const { key, dir } = state.sort;
+  if (!key) return rows;
+
+  const colDef = getActiveColumns().find((c) => c.key === key);
+  const type = colDef ? colDef.type : 'string';
+  const multiplier = dir === 'asc' ? 1 : -1;
+
+  return [...rows].sort((a, b) => {
+    const valA = a[key];
+    const valB = b[key];
+
+    const emptyA = valA === null || valA === undefined || valA === '';
+    const emptyB = valB === null || valB === undefined || valB === '';
+    if (emptyA && emptyB) return 0;
+    if (emptyA) return 1; // Always push missing values to the bottom
+    if (emptyB) return -1;
+
+    if (type === 'number') {
+      return (Number(valA) - Number(valB)) * multiplier;
+    }
+
+    if (type === 'date') {
+      const timeA = Date.parse(valA) || 0;
+      const timeB = Date.parse(valB) || 0;
+      return (timeA - timeB) * multiplier;
+    }
+
+    return String(valA).localeCompare(String(valB), undefined, {
+      sensitivity: 'base',
+      numeric: true,
+    }) * multiplier;
+  });
 }
 
 function buildDropdowns() {
@@ -144,22 +213,22 @@ function renderDropdownList(dim) {
     return;
   }
 
-  // Cap visible DOM checkboxes to 200 at a time so large lists stay instant; typing narrows further
   const visible = filtered.slice(0, 200);
   const selectedSet = state.selected[dim];
 
-  listEl.innerHTML = visible
-    .map((opt) => {
-      const strVal = String(opt);
-      const checked = selectedSet.has(strVal) ? 'checked' : '';
-      return `
-        <label class="dropdown-item">
-          <input type="checkbox" value="${escapeHtml(strVal)}" ${checked} />
-          <span>${escapeHtml(strVal)}</span>
-        </label>
-      `;
-    })
-    .join('') +
+  listEl.innerHTML =
+    visible
+      .map((opt) => {
+        const strVal = String(opt);
+        const checked = selectedSet.has(strVal) ? 'checked' : '';
+        return `
+          <label class="dropdown-item">
+            <input type="checkbox" value="${escapeHtml(strVal)}" ${checked} />
+            <span>${escapeHtml(strVal)}</span>
+          </label>
+        `;
+      })
+      .join('') +
     (filtered.length > 200
       ? `<div class="dropdown-empty">Showing first 200 of ${filtered.length} — type to narrow</div>`
       : '');
@@ -220,45 +289,57 @@ function renderActivePills() {
   });
 }
 
-function renderTable(rows, showCaptionColumns) {
-  if (showCaptionColumns) {
-    tableHeadEl.innerHTML = `
-      <tr>
-        <th>Year</th>
-        <th>Date</th>
-        <th>Tournament</th>
-        <th>Corps</th>
-        <th>Caption</th>
-        <th>Judge</th>
-        <th class="num">Caption Score</th>
-        <th class="num">Caption Rank</th>
-        <th class="num">Total Score</th>
-        <th class="num">Overall Rank</th>
-      </tr>
-    `;
+function handleSortClick(colKey) {
+  if (state.sort.key === colKey) {
+    state.sort.dir = state.sort.dir === 'asc' ? 'desc' : 'asc';
   } else {
-    tableHeadEl.innerHTML = `
-      <tr>
-        <th>Year</th>
-        <th>Date</th>
-        <th>Tournament</th>
-        <th>Corps</th>
-        <th>Division</th>
-        <th>Round</th>
-        <th class="num">Total Score</th>
-        <th class="num">Rank</th>
-      </tr>
-    `;
+    state.sort.key = colKey;
+    // Default numeric scores/dates to descending on first click, text to ascending
+    const colDef = getActiveColumns().find((c) => c.key === colKey);
+    const defaultDesc =
+      colKey === 'date' ||
+      colKey === 'year' ||
+      colKey === 'total_score' ||
+      colKey === 'caption_score';
+    state.sort.dir = defaultDesc && colDef ? 'desc' : 'asc';
   }
+  renderTable();
+}
 
-  if (!rows.length) {
-    const colSpan = showCaptionColumns ? 10 : 8;
-    tableBodyEl.innerHTML = `<tr><td colspan="${colSpan}" class="empty-state">No scores matched the selected filters.</td></tr>`;
+function renderTable() {
+  const columns = getActiveColumns();
+  const sortedRows = sortRows(state.rows);
+
+  tableHeadEl.innerHTML = `
+    <tr>
+      ${columns
+        .map((col) => {
+          const isActive = state.sort.key === col.key;
+          const arrow = isActive ? (state.sort.dir === 'asc' ? '▲' : '▼') : '↕';
+          const classes = ['sortable'];
+          if (col.numericClass) classes.push('num');
+          if (isActive) classes.push('active');
+          return `
+            <th class="${classes.join(' ')}" data-sort-key="${col.key}" title="Sort by ${escapeHtml(col.label)}">
+              ${escapeHtml(col.label)}<span class="sort-arrow">${arrow}</span>
+            </th>
+          `;
+        })
+        .join('')}
+    </tr>
+  `;
+
+  tableHeadEl.querySelectorAll('th.sortable').forEach((th) => {
+    th.addEventListener('click', () => handleSortClick(th.dataset.sortKey));
+  });
+
+  if (!sortedRows.length) {
+    tableBodyEl.innerHTML = `<tr><td colspan="${columns.length}" class="empty-state">No scores matched the selected filters.</td></tr>`;
     return;
   }
 
-  if (showCaptionColumns) {
-    tableBodyEl.innerHTML = rows
+  if (state.showCaptionColumns) {
+    tableBodyEl.innerHTML = sortedRows
       .map((r) => `
         <tr>
           <td>${escapeHtml(r.year)}</td>
@@ -278,7 +359,7 @@ function renderTable(rows, showCaptionColumns) {
       `)
       .join('');
   } else {
-    tableBodyEl.innerHTML = rows
+    tableBodyEl.innerHTML = sortedRows
       .map((r) => `
         <tr>
           <td>${escapeHtml(r.year)}</td>
@@ -306,7 +387,7 @@ async function fetchScores() {
   }
   params.set('limit', String(state.limit));
 
-  const showCaptionColumns =
+  state.showCaptionColumns =
     state.selected.captions.size > 0 || state.selected.judges.size > 0;
 
   statusTextEl.textContent = 'Querying...';
@@ -316,7 +397,8 @@ async function fetchScores() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
 
-    renderTable(data.rows || [], showCaptionColumns);
+    state.rows = data.rows || [];
+    renderTable();
     statusTextEl.textContent = `Showing ${data.count} ${data.count === 1 ? 'result' : 'results'}`;
   } catch (err) {
     console.error('Failed to fetch scores:', err);
