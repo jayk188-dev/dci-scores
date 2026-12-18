@@ -102,41 +102,6 @@ function getActiveColumns() {
   return state.showCaptionColumns ? COLUMNS_CAPTION : COLUMNS_OVERALL;
 }
 
-function sortRows(rows) {
-  const { key, dir } = state.sort;
-  if (!key) return rows;
-
-  const colDef = getActiveColumns().find((c) => c.key === key);
-  const type = colDef ? colDef.type : 'string';
-  const multiplier = dir === 'asc' ? 1 : -1;
-
-  return [...rows].sort((a, b) => {
-    const valA = a[key];
-    const valB = b[key];
-
-    const emptyA = valA === null || valA === undefined || valA === '';
-    const emptyB = valB === null || valB === undefined || valB === '';
-    if (emptyA && emptyB) return 0;
-    if (emptyA) return 1;
-    if (emptyB) return -1;
-
-    if (type === 'number') {
-      return (Number(valA) - Number(valB)) * multiplier;
-    }
-
-    if (type === 'date') {
-      const timeA = Date.parse(valA) || 0;
-      const timeB = Date.parse(valB) || 0;
-      return (timeA - timeB) * multiplier;
-    }
-
-    return String(valA).localeCompare(String(valB), undefined, {
-      sensitivity: 'base',
-      numeric: true,
-    }) * multiplier;
-  });
-}
-
 function updatePaginationUI() {
   const start = state.total === 0 ? 0 : (state.page - 1) * state.limit + 1;
   const end = state.total === 0 ? 0 : Math.min(state.page * state.limit, state.total);
@@ -332,20 +297,20 @@ function handleSortClick(colKey) {
     state.sort.dir = state.sort.dir === 'asc' ? 'desc' : 'asc';
   } else {
     state.sort.key = colKey;
-    const colDef = getActiveColumns().find((c) => c.key === colKey);
     const defaultDesc =
       colKey === 'date' ||
       colKey === 'year' ||
       colKey === 'total_score' ||
       colKey === 'caption_score';
-    state.sort.dir = defaultDesc && colDef ? 'desc' : 'asc';
+    state.sort.dir = defaultDesc ? 'desc' : 'asc';
   }
-  renderTable();
+  state.page = 1;
+  fetchScores();
 }
 
 function renderTable() {
   const columns = getActiveColumns();
-  const sortedRows = sortRows(state.rows);
+  const rowsToRender = state.rows;
 
   tableHeadEl.innerHTML = `
     <tr>
@@ -370,13 +335,13 @@ function renderTable() {
     th.addEventListener('click', () => handleSortClick(th.dataset.sortKey));
   });
 
-  if (!sortedRows.length) {
+  if (!rowsToRender.length) {
     tableBodyEl.innerHTML = `<tr><td colspan="${columns.length}" class="empty-state">No scores matched the selected filters.</td></tr>`;
     return;
   }
 
   if (state.showCaptionColumns) {
-    tableBodyEl.innerHTML = sortedRows
+    tableBodyEl.innerHTML = rowsToRender
       .map((r) => `
         <tr>
           <td>${escapeHtml(r.year)}</td>
@@ -396,7 +361,7 @@ function renderTable() {
       `)
       .join('');
   } else {
-    tableBodyEl.innerHTML = sortedRows
+    tableBodyEl.innerHTML = rowsToRender
       .map((r) => `
         <tr>
           <td>${escapeHtml(r.year)}</td>
@@ -424,6 +389,8 @@ async function fetchScores() {
   }
   params.set('limit', String(state.limit));
   params.set('page', String(state.page));
+  params.set('sortBy', state.sort.key);
+  params.set('sortDir', state.sort.dir);
 
   state.showCaptionColumns =
     state.selected.captions.size > 0 || state.selected.judges.size > 0;

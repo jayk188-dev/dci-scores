@@ -14,6 +14,21 @@ const db = new DatabaseSync(DB_PATH, { readOnly: true });
 
 app.use(express.static(path.resolve(__dirname, '..', 'public')));
 
+const SORT_COLUMNS = {
+  year: 'CAST(comp.season AS INTEGER)',
+  date: 'comp.date',
+  tournament: 'comp.event_name',
+  corps_name: 'co.name',
+  division_name: 'co.division_name',
+  round: 'p.round',
+  total_score: 'p.total_score',
+  overall_rank: 'p.rank',
+  caption_name: 'cs.caption_name',
+  judge_name: 'cs.judge_name',
+  caption_score: 'cs.score',
+  caption_rank: 'cs.rank',
+};
+
 function parseListParam(rawValue) {
   if (!rawValue || typeof rawValue !== 'string') return [];
   return [...new Set(
@@ -141,6 +156,11 @@ app.get('/api/scores', (req, res) => {
     const page = Math.min(requestedPage, totalPages);
     const offset = (page - 1) * limit;
 
+    const requestedSortKey = String(req.query.sortBy || 'date');
+    const sortExpr = SORT_COLUMNS[requestedSortKey] || SORT_COLUMNS.date;
+    const sortDir = String(req.query.sortDir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const nullsLastExpr = `${sortExpr} IS NULL ASC, ${sortExpr} ${sortDir}`;
+
     const selectSql = hasCaptionOrJudgeFilter
       ? `
         SELECT
@@ -158,7 +178,7 @@ app.get('/api/scores', (req, res) => {
           cs.score AS caption_score,
           cs.rank AS caption_rank
         ${baseFromSql}
-        ORDER BY comp.date DESC, p.total_score DESC, cs.caption_name ASC
+        ORDER BY ${nullsLastExpr}, comp.date DESC, p.total_score DESC, cs.caption_name ASC
         LIMIT ? OFFSET ?
       `
       : `
@@ -177,7 +197,7 @@ app.get('/api/scores', (req, res) => {
           NULL AS caption_score,
           NULL AS caption_rank
         ${baseFromSql}
-        ORDER BY comp.date DESC, p.total_score DESC
+        ORDER BY ${nullsLastExpr}, comp.date DESC, p.total_score DESC
         LIMIT ? OFFSET ?
       `;
 
