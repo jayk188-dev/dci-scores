@@ -52,7 +52,10 @@ const state = {
     captions: '',
     judges: '',
   },
-  limit: 250,
+  limit: 100,
+  page: 1,
+  total: 0,
+  totalPages: 1,
   rows: [],
   showCaptionColumns: false,
   sort: {
@@ -68,6 +71,13 @@ const limitSelectEl = document.getElementById('limitSelect');
 const clearAllBtnEl = document.getElementById('clearAllBtn');
 const tableHeadEl = document.getElementById('tableHead');
 const tableBodyEl = document.getElementById('tableBody');
+
+const pageRangeTextEl = document.getElementById('pageRangeText');
+const pageInfoTextEl = document.getElementById('pageInfoText');
+const firstPageBtnEl = document.getElementById('firstPageBtn');
+const prevPageBtnEl = document.getElementById('prevPageBtn');
+const nextPageBtnEl = document.getElementById('nextPageBtn');
+const lastPageBtnEl = document.getElementById('lastPageBtn');
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -107,7 +117,7 @@ function sortRows(rows) {
     const emptyA = valA === null || valA === undefined || valA === '';
     const emptyB = valB === null || valB === undefined || valB === '';
     if (emptyA && emptyB) return 0;
-    if (emptyA) return 1; // Always push missing values to the bottom
+    if (emptyA) return 1;
     if (emptyB) return -1;
 
     if (type === 'number') {
@@ -125,6 +135,31 @@ function sortRows(rows) {
       numeric: true,
     }) * multiplier;
   });
+}
+
+function updatePaginationUI() {
+  const start = state.total === 0 ? 0 : (state.page - 1) * state.limit + 1;
+  const end = state.total === 0 ? 0 : Math.min(state.page * state.limit, state.total);
+
+  pageRangeTextEl.textContent =
+    state.total === 0
+      ? 'Showing 0 results'
+      : `Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${state.total.toLocaleString()}`;
+  pageInfoTextEl.textContent = `Page ${state.page} of ${state.totalPages}`;
+
+  const atFirst = state.page <= 1;
+  const atLast = state.page >= state.totalPages;
+  firstPageBtnEl.disabled = atFirst;
+  prevPageBtnEl.disabled = atFirst;
+  nextPageBtnEl.disabled = atLast;
+  lastPageBtnEl.disabled = atLast;
+}
+
+function goToPage(nextPage) {
+  const clamped = Math.min(Math.max(nextPage, 1), state.totalPages);
+  if (clamped === state.page) return;
+  state.page = clamped;
+  fetchScores();
 }
 
 function buildDropdowns() {
@@ -181,6 +216,7 @@ function buildDropdowns() {
     btn.addEventListener('click', () => {
       const dim = btn.dataset.clearOne;
       state.selected[dim].clear();
+      state.page = 1;
       updateDimensionUI(dim);
       renderActivePills();
       fetchScores();
@@ -241,6 +277,7 @@ function renderDropdownList(dim) {
       } else {
         selectedSet.delete(val);
       }
+      state.page = 1;
       updateBadge(dim);
       renderActivePills();
       fetchScores();
@@ -282,6 +319,7 @@ function renderActivePills() {
       const dim = btn.dataset.removeDim;
       const val = btn.dataset.removeVal;
       state.selected[dim].delete(val);
+      state.page = 1;
       updateDimensionUI(dim);
       renderActivePills();
       fetchScores();
@@ -294,7 +332,6 @@ function handleSortClick(colKey) {
     state.sort.dir = state.sort.dir === 'asc' ? 'desc' : 'asc';
   } else {
     state.sort.key = colKey;
-    // Default numeric scores/dates to descending on first click, text to ascending
     const colDef = getActiveColumns().find((c) => c.key === colKey);
     const defaultDesc =
       colKey === 'date' ||
@@ -386,6 +423,7 @@ async function fetchScores() {
     }
   }
   params.set('limit', String(state.limit));
+  params.set('page', String(state.page));
 
   state.showCaptionColumns =
     state.selected.captions.size > 0 || state.selected.judges.size > 0;
@@ -398,8 +436,13 @@ async function fetchScores() {
     const data = await res.json();
 
     state.rows = data.rows || [];
+    state.total = data.total ?? state.rows.length;
+    state.totalPages = data.totalPages ?? 1;
+    state.page = data.page ?? 1;
+
     renderTable();
-    statusTextEl.textContent = `Showing ${data.count} ${data.count === 1 ? 'result' : 'results'}`;
+    updatePaginationUI();
+    statusTextEl.textContent = `${state.total.toLocaleString()} total ${state.total === 1 ? 'result' : 'results'}`;
   } catch (err) {
     console.error('Failed to fetch scores:', err);
     statusTextEl.textContent = 'Error loading scores';
@@ -410,9 +453,15 @@ async function init() {
   buildDropdowns();
 
   limitSelectEl.addEventListener('change', (e) => {
-    state.limit = Number.parseInt(e.target.value, 10) || 250;
+    state.limit = Number.parseInt(e.target.value, 10) || 100;
+    state.page = 1;
     fetchScores();
   });
+
+  firstPageBtnEl.addEventListener('click', () => goToPage(1));
+  prevPageBtnEl.addEventListener('click', () => goToPage(state.page - 1));
+  nextPageBtnEl.addEventListener('click', () => goToPage(state.page + 1));
+  lastPageBtnEl.addEventListener('click', () => goToPage(state.totalPages));
 
   clearAllBtnEl.addEventListener('click', () => {
     for (const { key } of DIMENSIONS) {
@@ -422,6 +471,7 @@ async function init() {
       if (input) input.value = '';
       updateDimensionUI(key);
     }
+    state.page = 1;
     renderActivePills();
     fetchScores();
   });

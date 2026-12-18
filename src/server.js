@@ -115,11 +115,35 @@ app.get('/api/scores', (req, res) => {
     buildInClause('cs.judge_name', judgesList, conditions, params);
 
     const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 250, 1), 1000);
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 100, 1), 1000);
+    const requestedPage = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
 
-    const sql = hasCaptionOrJudgeFilter
+    const baseFromSql = hasCaptionOrJudgeFilter
       ? `
-        SELECT DISTINCT
+        FROM performances p
+        JOIN competitions comp ON comp.slug = p.competition_slug
+        JOIN corps co ON co.corps_key = p.corps_key
+        JOIN caption_scores cs ON cs.performance_id = p.id
+        ${whereSql}
+      `
+      : `
+        FROM performances p
+        JOIN competitions comp ON comp.slug = p.competition_slug
+        JOIN corps co ON co.corps_key = p.corps_key
+        ${whereSql}
+      `;
+
+    const countRow = db
+      .prepare(`SELECT COUNT(*) AS total ${baseFromSql}`)
+      .get(...params);
+    const total = countRow ? countRow.total : 0;
+    const totalPages = Math.max(Math.ceil(total / limit), 1);
+    const page = Math.min(requestedPage, totalPages);
+    const offset = (page - 1) * limit;
+
+    const selectSql = hasCaptionOrJudgeFilter
+      ? `
+        SELECT
           comp.season AS year,
           comp.event_name AS tournament,
           comp.date,
@@ -133,16 +157,12 @@ app.get('/api/scores', (req, res) => {
           cs.judge_name,
           cs.score AS caption_score,
           cs.rank AS caption_rank
-        FROM performances p
-        JOIN competitions comp ON comp.slug = p.competition_slug
-        JOIN corps co ON co.corps_key = p.corps_key
-        JOIN caption_scores cs ON cs.performance_id = p.id
-        ${whereSql}
+        ${baseFromSql}
         ORDER BY comp.date DESC, p.total_score DESC, cs.caption_name ASC
-        LIMIT ?
+        LIMIT ? OFFSET ?
       `
       : `
-        SELECT DISTINCT
+        SELECT
           comp.season AS year,
           comp.event_name AS tournament,
           comp.date,
@@ -156,19 +176,20 @@ app.get('/api/scores', (req, res) => {
           NULL AS judge_name,
           NULL AS caption_score,
           NULL AS caption_rank
-        FROM performances p
-        JOIN competitions comp ON comp.slug = p.competition_slug
-        JOIN corps co ON co.corps_key = p.corps_key
-        LEFT JOIN caption_scores cs ON cs.performance_id = p.id
-        ${whereSql}
+        ${baseFromSql}
         ORDER BY comp.date DESC, p.total_score DESC
-        LIMIT ?
+        LIMIT ? OFFSET ?
       `;
 
-    params.push(limit);
-
-    const rows = db.prepare(sql).all(...params);
-    res.json({ count: rows.length, rows });
+    const rows = db.prepare(selectSql).all(...params, limit, offset);
+    res.json({
+      count: rows.length,
+      total,
+      page,
+      limit,
+      totalPages,
+      rows,
+    });
   } catch (err) {
     console.error('Error querying scores:', err);
     res.status(500).json({ error: 'Failed to query scores' });
