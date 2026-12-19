@@ -83,6 +83,13 @@ const SORT_COLUMNS = {
   caption_rank: 'cs.rank',
 };
 
+const CAPTION_SORT_KEYS = new Set([
+  'caption_name',
+  'judge_name',
+  'caption_score',
+  'caption_rank',
+]);
+
 const RANGE_COLUMNS = {
   total_score: 'p.total_score',
   overall_rank: 'p.rank',
@@ -423,6 +430,7 @@ function buildFacetWhere({
   judgesList,
   searchTerms,
   ranges,
+  requireCaptionJoin = false,
   exclude = null,
 }) {
   const conditions = [];
@@ -443,6 +451,7 @@ function buildFacetWhere({
 
   const hasCaptionRange = activeRanges.some((r) => r.metric === 'caption_score' || r.metric === 'caption_rank');
   const needsCaptionJoin =
+    requireCaptionJoin ||
     (exclude !== 'captions' && captions.length > 0) ||
     (exclude !== 'judges' && judgesList.length > 0) ||
     hasCaptionRange ||
@@ -740,6 +749,10 @@ app.get('/api/scores', (req, res) => {
     const searchTerms = parseListParam(req.query.searches);
     const ranges = parseRangesParam(req.query.ranges);
 
+    const requestedSortKey = String(req.query.sortBy || 'year');
+    const sortKey = SORT_COLUMNS[requestedSortKey] ? requestedSortKey : 'year';
+    const requireCaptionJoin = CAPTION_SORT_KEYS.has(sortKey);
+
     const { fromSql, whereSql, params, needsCaptionJoin } = buildFacetWhere({
       years,
       corpsList,
@@ -749,6 +762,7 @@ app.get('/api/scores', (req, res) => {
       judgesList,
       searchTerms,
       ranges,
+      requireCaptionJoin,
       exclude: null,
     });
 
@@ -764,8 +778,7 @@ app.get('/api/scores', (req, res) => {
     const page = Math.min(requestedPage, totalPages);
     const offset = (page - 1) * limit;
 
-    const requestedSortKey = String(req.query.sortBy || 'date');
-    const sortExpr = SORT_COLUMNS[requestedSortKey] || SORT_COLUMNS.date;
+    const sortExpr = SORT_COLUMNS[sortKey];
     const sortDir = String(req.query.sortDir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
     const nullsLastExpr = `${sortExpr} IS NULL ASC, ${sortExpr} ${sortDir}`;
 
