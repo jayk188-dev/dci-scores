@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -9,6 +10,57 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3000;
 const DB_PATH = path.resolve(__dirname, '..', 'dci.db');
+
+function runRankCleanup() {
+  const backupPath = `${DB_PATH}.bak`;
+  fs.copyFileSync(DB_PATH, backupPath);
+  console.log(`Backed up database to ${backupPath}`);
+
+  const rwDb = new DatabaseSync(DB_PATH);
+  try {
+    const beforeCaption = rwDb
+      .prepare('SELECT COUNT(*) AS count FROM caption_scores WHERE rank IN (0, 100)')
+      .get().count;
+    const beforePerf = rwDb
+      .prepare('SELECT COUNT(*) AS count FROM performances WHERE rank IN (0, 100)')
+      .get().count;
+
+    rwDb.exec('BEGIN TRANSACTION;');
+    rwDb.exec(`
+      DELETE FROM caption_scores
+      WHERE rank IN (0, 100)
+         OR performance_id IN (
+           SELECT id FROM performances WHERE rank IN (0, 100)
+         );
+      DELETE FROM performances
+      WHERE rank IN (0, 100);
+    `);
+    rwDb.exec('COMMIT;');
+
+    const afterCaption = rwDb
+      .prepare('SELECT COUNT(*) AS count FROM caption_scores WHERE rank IN (0, 100)')
+      .get().count;
+    const afterPerf = rwDb
+      .prepare('SELECT COUNT(*) AS count FROM performances WHERE rank IN (0, 100)')
+      .get().count;
+
+    console.log(
+      `Rank cleanup complete. caption_scores: ${beforeCaption} -> ${afterCaption}, performances: ${beforePerf} -> ${afterPerf}`
+    );
+  } catch (err) {
+    try {
+      rwDb.exec('ROLLBACK;');
+    } catch {}
+    throw err;
+  } finally {
+    rwDb.close();
+  }
+}
+
+if (process.env.CLEANUP_RANKS === '1') {
+  runRankCleanup();
+  process.exit(0);
+}
 
 const db = new DatabaseSync(DB_PATH, { readOnly: true });
 
@@ -31,12 +83,239 @@ const SORT_COLUMNS = {
   caption_rank: 'cs.rank',
 };
 
-const METRIC_PREFIXES = [
-  { key: 'caption_score', prefix: 'caption score' },
-  { key: 'caption_rank', prefix: 'caption rank' },
-  { key: 'total_score', prefix: 'total score' },
-  { key: 'overall_rank', prefix: 'overall rank' },
-];
+const RANGE_COLUMNS = {
+  total_score: 'p.total_score',
+  overall_rank: 'p.rank',
+  caption_score: 'cs.score',
+  caption_rank: 'cs.rank',
+};
+
+const MINOR_WORDS = new Set([
+  'a', 'an', 'and', 'as', 'at', 'by', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'via', 'with',
+]);
+
+const NON_JUDGE_PLACEHOLDERS = new Set([
+  'unknown judge',
+  'judge missing',
+  'missing judge',
+  'tbd',
+  'n/a',
+  'na',
+  'none',
+  'color guard',
+  'visual proficiency',
+  'general effect',
+  'brass',
+  'percussion',
+  'music',
+  'visual',
+]);
+
+const INITIAL_JUDGE_ALIASES = new Map([
+  // Example: ['b kenny', 'Beverly Kenny'],
+]);
+
+function toTitleCase(input) {
+  const words = String(input).toLowerCase().split(/\s+/).filter(Boolean);
+  return words
+    .map((word, idx) => {
+      const parts = word.split(/([-'/])/);
+      return parts
+        .map((part) => {
+          if (part === '-' || part === "'" || part === '/') return part;
+          if (!part) return '';
+          if (/^[a-z]\.$/i.test(part)) return part.toUpperCase();
+          const isMinor = idx > 0 && idx < words.length - 1 && MINOR_WORDS.has(part);
+          return isMinor ? part : part.charAt(0).toUpperCase() + part.slice(1);
+        })
+        .join('');
+    })
+    .join(' ');
+}
+
+function normalizeTournamentName(raw) {
+  let s = String(raw ?? '')
+    .replace(/^['"]+/, '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\uFFFD/g, '-')
+    .trim();
+  if (!s) return '';
+
+  s = s.replace(/\s*(?:[-–—|]\s*)?(?:presented|sponsored|powered)\s+by\s+.+$/i, '').trim();
+  s = s.replace(/,\s*The\s+\d{4}\s+DCI\s+Tour\s+Premiere.*$/i, '').trim();
+  s = s.replace(/\s+@\s+.+$/i, '').trim();
+  s = s.replace(/\bAll\s*-\s*Age\b/gi, 'All-Age');
+
+  s = s
+    .replace(/\s+\?\s+/g, ' - ')
+    .replace(/\s+-\s+/g, ' - ')
+    .replace(/\s*:\s*/g, ': ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (s === s.toUpperCase() || s === s.toLowerCase()) {
+    s = toTitleCase(s);
+  }
+
+  s = s
+    .replace(/\bDci\b/g, 'DCI')
+    .replace(/\bCrownbeat\b/gi, 'CrownBEAT')
+    .replace(/\bCapitol Classic\b/gi, 'Capital Classic')
+    .replace(/\bPacific Proscession\b/gi, 'Pacific Procession')
+    .replace(/\bShoremen Brass Classic\b/gi, 'Shoreman Brass Classic')
+    .replace(/\bAn America Tradition\b/gi, 'An American Tradition')
+    .replace(/\bChampionships\b/gi, 'Championship')
+    .replace(/\bDCI\s+Atlanta\s+Southeastern\s+Championship\b/gi, 'DCI Southeastern Championship')
+    .replace(/\bRiver City Rhapsody - La Crosse WI\b/gi, 'River City Rhapsody - La Crosse')
+    .replace(/\bDCI\s+Championship\s*\((Prelims|Semifinals|Finals)\)/gi, 'DCI World Championship $1')
+    .replace(/\s*\((Prelims|Semifinals|Finals)\)\s*$/i, ' $1');
+
+  s = s
+    .replace(
+      /\bDCI\s+(?:World\s+)?Championship\s+Open\s+Class(?:\s+Championship)?\b/gi,
+      'DCI Open Class World Championship'
+    )
+    .replace(/\bDCI\s+All-Age\s+Class\s+Championship\b/gi, 'DCI All-Age World Championship')
+    .replace(/\bWorld Class(?=\s+(?:Finals|Semifinals|Prelims)\b)/gi, 'World Championship')
+    .replace(/\bWorld Championship\b(?=.*\bWorld Championship\b)/gi, '')
+    .replace(/\b(Championship|Finals|Semifinals|Prelims)\s+\1\b/gi, '$1')
+    .replace(/^The\s+(?=DCI\b)/i, '')
+    .replace(/[,;]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return s;
+}
+
+function normalizeJudgeName(raw) {
+  let s = String(raw ?? '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+
+  const lower = s.toLowerCase();
+  if (NON_JUDGE_PLACEHOLDERS.has(lower)) return '';
+
+  if (s === s.toUpperCase() || s === s.toLowerCase()) {
+    s = toTitleCase(s);
+  }
+
+  const compactKey = s.replace(/\./g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (INITIAL_JUDGE_ALIASES.has(compactKey)) {
+    return INITIAL_JUDGE_ALIASES.get(compactKey);
+  }
+
+  return s;
+}
+
+function isInitialsJudgeName(name) {
+  const tokens = String(name).replace(/\./g, ' ').trim().split(/\s+/).filter(Boolean);
+  if (tokens.length < 2) return false;
+  return tokens.slice(0, -1).every((t) => t.length === 1);
+}
+
+function buildCanonicalLookup(rawValues, normalizer, { mergeUnambiguousInitials = false } = {}) {
+  const canonicalToRaw = new Map();
+  const rawToCanonical = new Map();
+
+  for (const raw of rawValues) {
+    if (raw == null) continue;
+    const rawStr = String(raw).trim();
+    if (!rawStr) continue;
+    const canonical = normalizer(rawStr);
+    if (!canonical) continue;
+
+    const key = canonical.toLowerCase();
+    let chosenCanonical = canonical;
+    for (const existing of canonicalToRaw.keys()) {
+      if (existing.toLowerCase() === key) {
+        chosenCanonical = existing;
+        break;
+      }
+    }
+
+    if (!canonicalToRaw.has(chosenCanonical)) {
+      canonicalToRaw.set(chosenCanonical, new Set());
+    }
+    canonicalToRaw.get(chosenCanonical).add(rawStr);
+    rawToCanonical.set(rawStr, chosenCanonical);
+  }
+
+  if (mergeUnambiguousInitials) {
+    const allNames = [...canonicalToRaw.keys()];
+    const fullNames = allNames.filter((n) => !isInitialsJudgeName(n));
+
+    for (const name of allNames) {
+      if (!isInitialsJudgeName(name)) continue;
+      const parts = name.replace(/\./g, ' ').trim().split(/\s+/);
+      const last = parts[parts.length - 1].toLowerCase();
+      const firstInitial = parts[0][0].toLowerCase();
+
+      const matches = fullNames.filter((full) => {
+        const fullParts = full.replace(/\./g, ' ').trim().split(/\s+/);
+        if (fullParts.length < 2) return false;
+        const fullLast = fullParts[fullParts.length - 1].toLowerCase();
+        const fullFirstInitial = fullParts[0][0].toLowerCase();
+        return fullLast === last && fullFirstInitial === firstInitial;
+      });
+
+      if (matches.length === 1) {
+        const target = matches[0];
+        const sourceRawSet = canonicalToRaw.get(name) || new Set();
+        const targetRawSet = canonicalToRaw.get(target) || new Set();
+        for (const r of sourceRawSet) {
+          targetRawSet.add(r);
+          rawToCanonical.set(r, target);
+        }
+        canonicalToRaw.set(target, targetRawSet);
+        canonicalToRaw.delete(name);
+      }
+    }
+  }
+
+  return { canonicalToRaw, rawToCanonical };
+}
+
+function expandCanonicalValues(selectedValues, lookup) {
+  if (!selectedValues.length) return [];
+  const expanded = new Set();
+  for (const val of selectedValues) {
+    expanded.add(val);
+    const rawSet = lookup.canonicalToRaw.get(val);
+    if (rawSet) {
+      for (const raw of rawSet) expanded.add(raw);
+    }
+    const normalized = val.toLowerCase();
+    for (const [canon, rawSet2] of lookup.canonicalToRaw.entries()) {
+      if (canon.toLowerCase() === normalized) {
+        for (const raw of rawSet2) expanded.add(raw);
+      }
+    }
+  }
+  return [...expanded];
+}
+
+function getTournamentLookup() {
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT ${CLEAN_EVENT_NAME_SQL} AS val FROM competitions comp WHERE ${CLEAN_EVENT_NAME_SQL} IS NOT NULL AND TRIM(${CLEAN_EVENT_NAME_SQL}) != ''`
+    )
+    .all();
+  return buildCanonicalLookup(rows.map((r) => r.val), normalizeTournamentName);
+}
+
+function getJudgeLookup() {
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT cs.judge_name AS val FROM caption_scores cs WHERE cs.judge_name IS NOT NULL AND TRIM(cs.judge_name) != ''`
+    )
+    .all();
+  return buildCanonicalLookup(rows.map((r) => r.val), normalizeJudgeName, {
+    mergeUnambiguousInitials: false,
+  });
+}
 
 function parseListParam(rawValue) {
   if (!rawValue || typeof rawValue !== 'string') return [];
@@ -48,6 +327,45 @@ function parseListParam(rawValue) {
   )];
 }
 
+function parseRangesParam(rawValue) {
+  if (!rawValue || typeof rawValue !== 'string') return [];
+  try {
+    const parsed = JSON.parse(rawValue);
+    if (!Array.isArray(parsed)) return [];
+    const valid = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const metric = String(item.metric || '').trim();
+      const columnSql = RANGE_COLUMNS[metric];
+      if (!columnSql) continue;
+
+      const op = String(item.op || '').trim();
+      const isRank = metric === 'overall_rank' || metric === 'caption_rank';
+      if (op === 'between') {
+        const min = Number(item.min);
+        const max = Number(item.max);
+        if (!Number.isFinite(min) || !Number.isFinite(max)) continue;
+        const lo = Math.min(min, max);
+        const hi = Math.max(min, max);
+        if (isRank && (lo < 1 || hi >= 100)) continue;
+        valid.push({ metric, columnSql, op, min: lo, max: hi });
+      } else if (['>=', '<=', '>', '<', '='].includes(op)) {
+        const value = Number(item.value);
+        if (!Number.isFinite(value)) continue;
+        if (isRank) {
+          if (op === '=' && (!Number.isInteger(value) || value < 1 || value >= 100)) continue;
+          if ((op === '<' || op === '<=') && value < 1) continue;
+          if ((op === '>' || op === '>=') && value >= 100) continue;
+        }
+        valid.push({ metric, columnSql, op, value });
+      }
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
 function tokenizeKeywords(raw) {
   return String(raw ?? '')
     .toLowerCase()
@@ -57,21 +375,6 @@ function tokenizeKeywords(raw) {
     .filter(Boolean);
 }
 
-function parseStrictMetricTerm(rawTerm) {
-  const normalized = String(rawTerm ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-  if (!normalized) return null;
-
-  for (const m of METRIC_PREFIXES) {
-    if (normalized === m.prefix) {
-      return { key: m.key, valueQuery: '' };
-    }
-    if (normalized.startsWith(`${m.prefix} `)) {
-      return { key: m.key, valueQuery: normalized.slice(m.prefix.length).trim() };
-    }
-  }
-  return null;
-}
-
 function buildInClause(columnSql, values, conditions, params) {
   if (!values.length) return;
   const placeholders = values.map(() => '?').join(', ');
@@ -79,51 +382,12 @@ function buildInClause(columnSql, values, conditions, params) {
   params.push(...values);
 }
 
-function appendSearchConditions(parsedSearchTerms, conditions, params) {
-  for (const item of parsedSearchTerms) {
-    if (item.metric) {
-      const { key, valueQuery } = item.metric;
-      if (key === 'caption_score') {
-        if (!valueQuery) {
-          conditions.push('cs.score IS NOT NULL');
-        } else {
-          conditions.push("printf('%.3f', cs.score) LIKE ?");
-          params.push(`${valueQuery}%`);
-        }
-        continue;
-      }
-      if (key === 'caption_rank') {
-        if (!valueQuery) {
-          conditions.push('cs.rank IS NOT NULL');
-        } else {
-          conditions.push('CAST(cs.rank AS TEXT) LIKE ?');
-          params.push(`${valueQuery}%`);
-        }
-        continue;
-      }
-      if (key === 'total_score') {
-        if (!valueQuery) {
-          conditions.push('p.total_score IS NOT NULL');
-        } else {
-          conditions.push("printf('%.3f', p.total_score) LIKE ?");
-          params.push(`${valueQuery}%`);
-        }
-        continue;
-      }
-      if (key === 'overall_rank') {
-        if (!valueQuery) {
-          conditions.push('p.rank IS NOT NULL');
-        } else {
-          conditions.push('CAST(p.rank AS TEXT) LIKE ?');
-          params.push(`${valueQuery}%`);
-        }
-        continue;
-      }
-    }
+function appendSearchConditions(searchTerms, conditions, params) {
+  for (const rawTerm of searchTerms) {
+    const keywords = tokenizeKeywords(rawTerm);
+    if (!keywords.length) continue;
 
-    if (!item.keywords.length) continue;
-
-    for (const kw of item.keywords) {
+    for (const kw of keywords) {
       const like = `%${kw}%`;
       conditions.push(`(
         LOWER(COALESCE(${CLEAN_EVENT_NAME_SQL}, '')) LIKE ?
@@ -138,6 +402,18 @@ function appendSearchConditions(parsedSearchTerms, conditions, params) {
   }
 }
 
+function appendRangeConditions(ranges, conditions, params) {
+  for (const r of ranges) {
+    if (r.op === 'between') {
+      conditions.push(`${r.columnSql} BETWEEN ? AND ?`);
+      params.push(r.min, r.max);
+    } else {
+      conditions.push(`${r.columnSql} ${r.op} ?`);
+      params.push(r.value);
+    }
+  }
+}
+
 function buildFacetWhere({
   years,
   corpsList,
@@ -145,7 +421,8 @@ function buildFacetWhere({
   tournaments,
   captions,
   judgesList,
-  parsedSearchTerms,
+  searchTerms,
+  ranges,
   exclude = null,
 }) {
   const conditions = [];
@@ -158,17 +435,18 @@ function buildFacetWhere({
   if (exclude !== 'captions') buildInClause('cs.caption_name', captions, conditions, params);
   if (exclude !== 'judges') buildInClause('cs.judge_name', judgesList, conditions, params);
 
-  const activeSearchTerms = exclude === 'searches' ? [] : parsedSearchTerms;
+  const activeSearchTerms = exclude === 'searches' ? [] : searchTerms;
   appendSearchConditions(activeSearchTerms, conditions, params);
 
+  const activeRanges = exclude === 'ranges' ? [] : ranges;
+  appendRangeConditions(activeRanges, conditions, params);
+
+  const hasCaptionRange = activeRanges.some((r) => r.metric === 'caption_score' || r.metric === 'caption_rank');
   const needsCaptionJoin =
     (exclude !== 'captions' && captions.length > 0) ||
     (exclude !== 'judges' && judgesList.length > 0) ||
-    activeSearchTerms.some(
-      (t) =>
-        (t.metric && (t.metric.key === 'caption_score' || t.metric.key === 'caption_rank')) ||
-        (!t.metric && t.keywords.length > 0)
-    );
+    hasCaptionRange ||
+    activeSearchTerms.some((t) => tokenizeKeywords(t).length > 0);
 
   const fromSql = needsCaptionJoin
     ? `
@@ -191,18 +469,17 @@ app.get('/favicon.ico', (_req, res) => res.status(204).end());
 
 app.get('/api/filters', (req, res) => {
   try {
+    const tournamentLookup = getTournamentLookup();
+    const judgeLookup = getJudgeLookup();
+
     const years = parseListParam(req.query.years);
     const corpsList = parseListParam(req.query.corps);
     const divisionsList = parseListParam(req.query.divisions);
-    const tournaments = parseListParam(req.query.tournaments);
+    const tournaments = expandCanonicalValues(parseListParam(req.query.tournaments), tournamentLookup);
     const captions = parseListParam(req.query.captions);
-    const judgesList = parseListParam(req.query.judges);
+    const judgesList = expandCanonicalValues(parseListParam(req.query.judges), judgeLookup);
     const searchTerms = parseListParam(req.query.searches);
-    const parsedSearchTerms = searchTerms.map((term) => ({
-      raw: term,
-      metric: parseStrictMetricTerm(term),
-      keywords: tokenizeKeywords(term),
-    }));
+    const ranges = parseRangesParam(req.query.ranges);
 
     const queryDim = (exclude, selectSql, orderBySql) => {
       const { fromSql, whereSql, params } = buildFacetWhere({
@@ -212,7 +489,8 @@ app.get('/api/filters', (req, res) => {
         tournaments,
         captions,
         judgesList,
-        parsedSearchTerms,
+        searchTerms,
+        ranges,
         exclude,
       });
       return db
@@ -225,7 +503,15 @@ app.get('/api/filters', (req, res) => {
     const yearOptions = queryDim('years', 'comp.season AS val', 'CAST(comp.season AS INTEGER) DESC, comp.season DESC');
     const corpsOptions = queryDim('corps', 'co.name AS val', 'co.name ASC');
     const divisionOptions = queryDim('divisions', 'co.division_name AS val', 'co.division_name ASC');
-    const tournamentOptions = queryDim('tournaments', `${CLEAN_EVENT_NAME_SQL} AS val`, 'val ASC');
+
+    const rawTournamentVals = queryDim('tournaments', `${CLEAN_EVENT_NAME_SQL} AS val`, 'val ASC');
+    const tournamentOptions = [
+      ...new Set(
+        rawTournamentVals
+          .map((v) => tournamentLookup.rawToCanonical.get(String(v).trim()) || normalizeTournamentName(v))
+          .filter(Boolean)
+      ),
+    ].sort((a, b) => a.localeCompare(b));
 
     const captionFacet = buildFacetWhere({
       years,
@@ -234,7 +520,8 @@ app.get('/api/filters', (req, res) => {
       tournaments,
       captions,
       judgesList,
-      parsedSearchTerms,
+      searchTerms,
+      ranges,
       exclude: 'captions',
     });
     const captionFrom = captionFacet.needsCaptionJoin
@@ -257,7 +544,8 @@ app.get('/api/filters', (req, res) => {
       tournaments,
       captions,
       judgesList,
-      parsedSearchTerms,
+      searchTerms,
+      ranges,
       exclude: 'judges',
     });
     const judgeFrom = judgeFacet.needsCaptionJoin
@@ -272,7 +560,7 @@ app.get('/api/filters', (req, res) => {
         ${judgeFrom}
         ${judgeFacet.whereSql ? `${judgeFacet.whereSql} AND` : 'WHERE'} cs.judge_name IS NOT NULL
           AND TRIM(cs.judge_name) != ''
-          AND cs.judge_name != 'Unknown Judge'
+          AND LOWER(TRIM(cs.judge_name)) NOT IN ('unknown judge', 'judge missing', 'missing judge', 'color guard')
           AND cs.caption_name IS NOT NULL
           AND TRIM(cs.caption_name) != ''
         ORDER BY cs.judge_name ASC, cs.caption_name ASC
@@ -280,11 +568,24 @@ app.get('/api/filters', (req, res) => {
       .all(...judgeFacet.params);
 
     const judgeCaptions = {};
+    const judgeCaptionSeen = new Map();
     const judgeSet = new Set();
+
     for (const row of judgeCaptionRows) {
-      judgeSet.add(row.judge_name);
-      if (!judgeCaptions[row.judge_name]) judgeCaptions[row.judge_name] = [];
-      judgeCaptions[row.judge_name].push({ name: row.caption_name, code: row.caption_code });
+      const canonicalJudge =
+        judgeLookup.rawToCanonical.get(String(row.judge_name).trim()) || normalizeJudgeName(row.judge_name);
+      if (!canonicalJudge) continue;
+
+      judgeSet.add(canonicalJudge);
+      if (!judgeCaptions[canonicalJudge]) {
+        judgeCaptions[canonicalJudge] = [];
+        judgeCaptionSeen.set(canonicalJudge, new Set());
+      }
+      const entryKey = `${row.caption_name}::${row.caption_code}`;
+      if (!judgeCaptionSeen.get(canonicalJudge).has(entryKey)) {
+        judgeCaptionSeen.get(canonicalJudge).add(entryKey);
+        judgeCaptions[canonicalJudge].push({ name: row.caption_name, code: row.caption_code });
+      }
     }
     const judgeOptions = [...judgeSet].sort((a, b) => a.localeCompare(b));
 
@@ -313,104 +614,8 @@ app.get('/api/search-suggestions', (req, res) => {
       return res.json({ suggestions: [] });
     }
 
-    const metric = parseStrictMetricTerm(q);
-    if (metric) {
-      if (metric.key === 'caption_score') {
-        const sql = metric.valueQuery
-          ? `
-            SELECT 'Caption Score' AS kind, 'Caption score ' || printf('%.3f', score) AS value, COUNT(*) AS hits
-            FROM caption_scores
-            WHERE score IS NOT NULL AND printf('%.3f', score) LIKE ?
-            GROUP BY value
-            ORDER BY score DESC, hits DESC
-            LIMIT 12
-          `
-          : `
-            SELECT 'Caption Score' AS kind, 'Caption score ' || printf('%.3f', score) AS value, COUNT(*) AS hits
-            FROM caption_scores
-            WHERE score IS NOT NULL
-            GROUP BY value
-            ORDER BY score DESC, hits DESC
-            LIMIT 12
-          `;
-        const suggestions = metric.valueQuery
-          ? db.prepare(sql).all(`${metric.valueQuery}%`)
-          : db.prepare(sql).all();
-        return res.json({ suggestions });
-      }
-
-      if (metric.key === 'caption_rank') {
-        const sql = metric.valueQuery
-          ? `
-            SELECT 'Caption Rank' AS kind, 'Caption rank ' || CAST(rank AS TEXT) AS value, COUNT(*) AS hits
-            FROM caption_scores
-            WHERE rank IS NOT NULL AND CAST(rank AS TEXT) LIKE ?
-            GROUP BY value
-            ORDER BY rank ASC, hits DESC
-            LIMIT 12
-          `
-          : `
-            SELECT 'Caption Rank' AS kind, 'Caption rank ' || CAST(rank AS TEXT) AS value, COUNT(*) AS hits
-            FROM caption_scores
-            WHERE rank IS NOT NULL
-            GROUP BY value
-            ORDER BY rank ASC, hits DESC
-            LIMIT 12
-          `;
-        const suggestions = metric.valueQuery
-          ? db.prepare(sql).all(`${metric.valueQuery}%`)
-          : db.prepare(sql).all();
-        return res.json({ suggestions });
-      }
-
-      if (metric.key === 'total_score') {
-        const sql = metric.valueQuery
-          ? `
-            SELECT 'Total Score' AS kind, 'Total score ' || printf('%.3f', total_score) AS value, COUNT(*) AS hits
-            FROM performances
-            WHERE total_score IS NOT NULL AND printf('%.3f', total_score) LIKE ?
-            GROUP BY value
-            ORDER BY total_score DESC, hits DESC
-            LIMIT 12
-          `
-          : `
-            SELECT 'Total Score' AS kind, 'Total score ' || printf('%.3f', total_score) AS value, COUNT(*) AS hits
-            FROM performances
-            WHERE total_score IS NOT NULL
-            GROUP BY value
-            ORDER BY total_score DESC, hits DESC
-            LIMIT 12
-          `;
-        const suggestions = metric.valueQuery
-          ? db.prepare(sql).all(`${metric.valueQuery}%`)
-          : db.prepare(sql).all();
-        return res.json({ suggestions });
-      }
-
-      if (metric.key === 'overall_rank') {
-        const sql = metric.valueQuery
-          ? `
-            SELECT 'Overall Rank' AS kind, 'Overall rank ' || CAST(rank AS TEXT) AS value, COUNT(*) AS hits
-            FROM performances
-            WHERE rank IS NOT NULL AND CAST(rank AS TEXT) LIKE ?
-            GROUP BY value
-            ORDER BY rank ASC, hits DESC
-            LIMIT 12
-          `
-          : `
-            SELECT 'Overall Rank' AS kind, 'Overall rank ' || CAST(rank AS TEXT) AS value, COUNT(*) AS hits
-            FROM performances
-            WHERE rank IS NOT NULL
-            GROUP BY value
-            ORDER BY rank ASC, hits DESC
-            LIMIT 12
-          `;
-        const suggestions = metric.valueQuery
-          ? db.prepare(sql).all(`${metric.valueQuery}%`)
-          : db.prepare(sql).all();
-        return res.json({ suggestions });
-      }
-    }
+    const tournamentLookup = getTournamentLookup();
+    const judgeLookup = getJudgeLookup();
 
     const buildKeywordConds = (exprSql, params) => {
       const conds = [`${exprSql} IS NOT NULL AND TRIM(${exprSql}) != ''`];
@@ -434,48 +639,85 @@ app.get('/api/search-suggestions', (req, res) => {
     const capWhere = buildKeywordConds('cs.caption_name', capParams);
 
     const jParams = [];
-    const jWhere = `${buildKeywordConds('cs.judge_name', jParams)} AND cs.judge_name != 'Unknown Judge'`;
+    const jWhere = `${buildKeywordConds('cs.judge_name', jParams)} AND LOWER(TRIM(cs.judge_name)) NOT IN ('unknown judge', 'judge missing', 'missing judge', 'color guard')`;
 
-    const suggestions = db
+    const rawSuggestions = db
       .prepare(`
-        SELECT kind, value, COUNT(*) AS hits
+        SELECT kind, value, COUNT(*) AS hits, MAX(event_date) AS latest_date
         FROM (
-          SELECT 'Tournament' AS kind, ${CLEAN_EVENT_NAME_SQL} AS value
+          SELECT 'Tournament' AS kind, ${CLEAN_EVENT_NAME_SQL} AS value, comp.date AS event_date
           FROM competitions comp
           INNER JOIN performances p ON p.competition_slug = comp.slug
           WHERE ${tWhere}
 
           UNION ALL
 
-          SELECT 'Corps' AS kind, co.name AS value
+          SELECT 'Corps' AS kind, co.name AS value, NULL AS event_date
           FROM corps co
           INNER JOIN performances p ON p.corps_key = co.corps_key
           WHERE ${cWhere}
 
           UNION ALL
 
-          SELECT 'Division' AS kind, co.division_name AS value
+          SELECT 'Division' AS kind, co.division_name AS value, NULL AS event_date
           FROM corps co
           INNER JOIN performances p ON p.corps_key = co.corps_key
           WHERE ${dWhere}
 
           UNION ALL
 
-          SELECT 'Caption' AS kind, cs.caption_name AS value
+          SELECT 'Caption' AS kind, cs.caption_name AS value, NULL AS event_date
           FROM caption_scores cs
           WHERE ${capWhere}
 
           UNION ALL
 
-          SELECT 'Judge' AS kind, cs.judge_name AS value
+          SELECT 'Judge' AS kind, cs.judge_name AS value, NULL AS event_date
           FROM caption_scores cs
           WHERE ${jWhere}
         )
         GROUP BY kind, value
-        ORDER BY hits DESC, value ASC
-        LIMIT 14
+        ORDER BY latest_date DESC, hits DESC, value ASC
+        LIMIT 250
       `)
       .all(...tParams, ...cParams, ...dParams, ...capParams, ...jParams);
+
+    const merged = new Map();
+    for (const row of rawSuggestions) {
+      let value = row.value;
+      if (row.kind === 'Tournament') {
+        value = tournamentLookup.rawToCanonical.get(String(value).trim()) || normalizeTournamentName(value);
+      } else if (row.kind === 'Judge') {
+        value = judgeLookup.rawToCanonical.get(String(value).trim()) || normalizeJudgeName(value);
+      }
+      if (!value) continue;
+
+      const key = `${row.kind}::${value.replace(/\s+/g, ' ').trim().toLowerCase()}`;
+      const prev = merged.get(key);
+      if (prev) {
+        prev.hits += row.hits;
+        if (row.latest_date && (!prev.latest_date || row.latest_date > prev.latest_date)) {
+          prev.latest_date = row.latest_date;
+        }
+      } else {
+        merged.set(key, {
+          kind: row.kind,
+          value,
+          hits: row.hits,
+          latest_date: row.latest_date || null,
+        });
+      }
+    }
+
+    const suggestions = [...merged.values()]
+      .sort((a, b) => {
+        if (a.kind === 'Tournament' && b.kind === 'Tournament') {
+          const dateCmp = String(b.latest_date || '').localeCompare(String(a.latest_date || ''));
+          if (dateCmp !== 0) return dateCmp;
+        }
+        return b.hits - a.hits || a.value.localeCompare(b.value);
+      })
+      .slice(0, 14);
 
     res.json({ suggestions });
   } catch (err) {
@@ -486,18 +728,17 @@ app.get('/api/search-suggestions', (req, res) => {
 
 app.get('/api/scores', (req, res) => {
   try {
+    const tournamentLookup = getTournamentLookup();
+    const judgeLookup = getJudgeLookup();
+
     const years = parseListParam(req.query.years);
     const corpsList = parseListParam(req.query.corps);
     const divisionsList = parseListParam(req.query.divisions);
-    const tournaments = parseListParam(req.query.tournaments);
+    const tournaments = expandCanonicalValues(parseListParam(req.query.tournaments), tournamentLookup);
     const captions = parseListParam(req.query.captions);
-    const judgesList = parseListParam(req.query.judges);
+    const judgesList = expandCanonicalValues(parseListParam(req.query.judges), judgeLookup);
     const searchTerms = parseListParam(req.query.searches);
-    const parsedSearchTerms = searchTerms.map((term) => ({
-      raw: term,
-      metric: parseStrictMetricTerm(term),
-      keywords: tokenizeKeywords(term),
-    }));
+    const ranges = parseRangesParam(req.query.ranges);
 
     const { fromSql, whereSql, params, needsCaptionJoin } = buildFacetWhere({
       years,
@@ -506,7 +747,8 @@ app.get('/api/scores', (req, res) => {
       tournaments,
       captions,
       judgesList,
-      parsedSearchTerms,
+      searchTerms,
+      ranges,
       exclude: null,
     });
 
@@ -567,7 +809,17 @@ app.get('/api/scores', (req, res) => {
         LIMIT ? OFFSET ?
       `;
 
-    const rows = db.prepare(selectSql).all(...params, limit, offset);
+    const rawRows = db.prepare(selectSql).all(...params, limit, offset);
+    const rows = rawRows.map((r) => ({
+      ...r,
+      tournament:
+        tournamentLookup.rawToCanonical.get(String(r.tournament ?? '').trim()) ||
+        normalizeTournamentName(r.tournament),
+      judge_name: r.judge_name
+        ? judgeLookup.rawToCanonical.get(String(r.judge_name).trim()) || normalizeJudgeName(r.judge_name)
+        : r.judge_name,
+    }));
+
     res.json({
       count: rows.length,
       total,

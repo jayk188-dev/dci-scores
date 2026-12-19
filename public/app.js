@@ -35,12 +35,30 @@ const SUGGESTION_KIND_TO_DIMENSION = {
   Judge: 'judges',
 };
 
-const METRIC_CATEGORIES = [
-  { key: 'caption_score', label: 'Caption Score', prefix: 'caption score' },
-  { key: 'caption_rank', label: 'Caption Rank', prefix: 'caption rank' },
-  { key: 'total_score', label: 'Total Score', prefix: 'total score' },
-  { key: 'overall_rank', label: 'Overall Rank', prefix: 'overall rank' },
-];
+const RANGE_METRICS = {
+  total_score: { label: 'Total Score', decimals: 3 },
+  overall_rank: { label: 'Overall Rank', decimals: 0 },
+  caption_score: { label: 'Caption Score', decimals: 3 },
+  caption_rank: { label: 'Caption Rank', decimals: 0 },
+};
+
+const RANGE_ALIASES = new Map([
+  ['total', 'total_score'],
+  ['total score', 'total_score'],
+  ['total_score', 'total_score'],
+  ['score', 'total_score'],
+  ['rank', 'overall_rank'],
+  ['overall', 'overall_rank'],
+  ['overall rank', 'overall_rank'],
+  ['overall_rank', 'overall_rank'],
+  ['caption', 'caption_score'],
+  ['caption score', 'caption_score'],
+  ['caption_score', 'caption_score'],
+  ['caption-score', 'caption_score'],
+  ['caption rank', 'caption_rank'],
+  ['caption_rank', 'caption_rank'],
+  ['caption-rank', 'caption_rank'],
+]);
 
 const COLUMNS_OVERALL = [
   { key: 'year', label: 'Year', width: '64px' },
@@ -86,6 +104,7 @@ const state = {
     captions: new Set(),
     judges: new Set(),
     searches: new Set(),
+    ranges: new Map(), // key -> { key, metric, op, value?, min?, max?, label }
   },
   search: {
     years: '',
@@ -103,7 +122,7 @@ const state = {
   totalPages: 1,
   rows: [],
   showCaptionColumns: false,
-  sort: { key: 'date', dir: 'desc' },
+  sort: { key: 'year', dir: 'desc' },
 };
 
 const containerEl = document.querySelector('.container');
@@ -129,6 +148,9 @@ const nextPageBtnEls = [...document.querySelectorAll('.next-page-btn')];
 const lastPageBtnEls = [...document.querySelectorAll('.last-page-btn')];
 
 let suggestionTimer = null;
+let suggestionRequestSeq = 0;
+let suggestionAbortController = null;
+let lastRenderedSuggestionHtml = '';
 let judgeResizeObserver = null;
 let judgeFitRaf = null;
 let tableTooltipRaf = null;
@@ -163,6 +185,7 @@ function saveSessionState() {
         captions: [...state.selected.captions],
         judges: [...state.selected.judges],
         searches: [...state.selected.searches],
+        ranges: [...state.selected.ranges.values()],
       },
       judgeGroupMode: state.judgeGroupMode,
       judgeFocusCaption: state.judgeFocusCaption,
@@ -189,9 +212,18 @@ function restoreSessionState() {
     const saved = JSON.parse(raw);
     if (!saved || typeof saved !== 'object') return;
 
-    for (const key of Object.keys(state.selected)) {
+    for (const key of ['years', 'divisions', 'corps', 'tournaments', 'captions', 'judges', 'searches']) {
       if (Array.isArray(saved.selected?.[key])) {
         state.selected[key] = new Set(saved.selected[key].map(String));
+      }
+    }
+
+    state.selected.ranges = new Map();
+    if (Array.isArray(saved.selected?.ranges)) {
+      for (const r of saved.selected.ranges) {
+        if (r && r.key && RANGE_METRICS[r.metric] && isValidRangeBounds(r.metric, r)) {
+          state.selected.ranges.set(r.key, r);
+        }
       }
     }
 
@@ -264,51 +296,75 @@ function formatScore(val) {
   return Number(val).toFixed(3);
 }
 
-function formatRowMetricPhrase(categoryKey, row) {
-  if (categoryKey === 'overall_rank') return row.overall_rank != null ? `Overall rank ${row.overall_rank}` : '';
-  if (categoryKey === 'caption_rank') return row.caption_rank != null ? `Caption rank ${row.caption_rank}` : '';
-  if (categoryKey === 'caption_score') {
-    const formatted = formatScore(row.caption_score);
-    return formatted !== '—' ? `Caption score ${formatted}` : '';
-  }
-  if (categoryKey === 'total_score') {
-    const formatted = formatScore(row.total_score);
-    return formatted !== '—' ? `Total score ${formatted}` : '';
-  }
-  return '';
+function formatMetricNumber(metric, num) {
+  const meta = RANGE_METRICS[metric];
+  if (!meta) return String(num);
+  return meta.decimals ? Number(num).toFixed(meta.decimals) : String(Math.round(Number(num)));
 }
 
-function parseStrictMetricQuery(rawQuery) {
-  const normalized = String(rawQuery ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-  if (!normalized) return null;
-
-  for (const cat of METRIC_CATEGORIES) {
-    if (normalized === cat.prefix) return { category: cat, valueQuery: '' };
-    if (normalized.startsWith(`${cat.prefix} `)) {
-      return { category: cat, valueQuery: normalized.slice(cat.prefix.length).trim() };
+function isValidRangeBounds(metric, parsed) {
+  if (metric === 'overall_rank' || metric === 'caption_rank') {
+    if (parsed.op === 'between') {
+      return parsed.min >= 1 && parsed.max < 100;
+    }
+    if (parsed.op === '=') {
+      return Number.isInteger(parsed.value) && parsed.value >= 1 && parsed.value < 100;
+    }
+    if (parsed.op === '<' || parsed.op === '<=') {
+      return parsed.value >= 1;
+    }
+    if (parsed.op === '>' || parsed.op === '>=') {
+      return parsed.value < 100;
     }
   }
-  return null;
+  return true;
 }
 
-function matchesMetricPhrase(phrase, rawQuery) {
-  const cleanPhrase = String(phrase ?? '').trim().toLowerCase();
-  if (!cleanPhrase) return false;
+function parseRangeQuery(rawInput) {
+  const trimmed = String(rawInput ?? '').trim();
+  if (!trimmed) return null;
 
-  const strict = parseStrictMetricQuery(rawQuery);
-  if (strict) {
-    if (!cleanPhrase.startsWith(strict.category.prefix)) return false;
-    if (!strict.valueQuery) return true;
-    return cleanPhrase.slice(strict.category.prefix.length).trim().startsWith(strict.valueQuery);
-  }
-
-  const normalized = String(rawQuery ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const looksReversedMetric = METRIC_CATEGORIES.some(
-    (cat) => normalized.includes(cat.prefix) && !normalized.startsWith(cat.prefix)
+  const match = trimmed.match(
+    /^(total[\s_-]*score|overall[\s_-]*rank|caption[\s_-]*score|caption[\s_-]*rank|total|score|rank|overall|caption)\s*(?:(>=|<=|>|<|=|:)\s*)?(-?\d+(?:\.\d+)?)(?:\s*(?:\.\.|-|to)\s*(-?\d+(?:\.\d+)?))?$/i
   );
-  if (looksReversedMetric) return false;
+  if (!match) return null;
 
-  return matchesAllKeywords(cleanPhrase, tokenizeKeywords(rawQuery));
+  const rawMetric = match[1].toLowerCase().replace(/\s+/g, ' ').trim();
+  const metric = RANGE_ALIASES.get(rawMetric);
+  if (!metric) return null;
+
+  const meta = RANGE_METRICS[metric];
+  const rawOp = match[2] || ':';
+  const n1 = Number(match[3]);
+  const n2 = match[4] !== undefined ? Number(match[4]) : null;
+  if (!Number.isFinite(n1)) return null;
+
+  const result =
+    n2 !== null && Number.isFinite(n2)
+      ? (() => {
+          const min = Math.min(n1, n2);
+          const max = Math.max(n1, n2);
+          return {
+            key: `${metric}:between:${min}:${max}`,
+            metric,
+            op: 'between',
+            min,
+            max,
+            label: `${meta.label} ${formatMetricNumber(metric, min)}–${formatMetricNumber(metric, max)}`,
+          };
+        })()
+      : (() => {
+          const op = rawOp === ':' ? '>=' : rawOp;
+          return {
+            key: `${metric}:${op}:${n1}`,
+            metric,
+            op,
+            value: n1,
+            label: `${meta.label} ${op} ${formatMetricNumber(metric, n1)}`,
+          };
+        })();
+
+  return isValidRangeBounds(metric, result) ? result : null;
 }
 
 function getActiveColumns() {
@@ -506,15 +562,20 @@ function goToPage(nextPage) {
 }
 
 function closeSearchDropdown() {
+  lastRenderedSuggestionHtml = '';
   searchDropdownEl.classList.remove('open');
 }
 
 function openSearchHelpDropdown() {
-  searchDropdownEl.innerHTML = `
+  const html = `
     <div class="dropdown-empty">
-      For scores and ranks, always type the name first then the score/rank (e.g. Caption score 19.000). Other keywords can be in any order.
+      Search corps, tournaments, captions, or judges — or enter a range like <code>total&gt;=95</code>, <code>rank&lt;=3</code>, or <code>caption-score:18..19.5</code>.
     </div>
   `;
+  if (html !== lastRenderedSuggestionHtml) {
+    lastRenderedSuggestionHtml = html;
+    searchDropdownEl.innerHTML = html;
+  }
   searchDropdownEl.classList.add('open');
 }
 
@@ -523,42 +584,101 @@ function refreshDataAndFilters() {
   return Promise.allSettled([fetchFilters(), fetchScores()]);
 }
 
+function isSearchSuggestionActive(kind, rawValue) {
+  const val = String(rawValue || '').trim();
+  if (!val) return false;
+
+  if (kind === 'Range') {
+    const parsed = parseRangeQuery(val);
+    return parsed ? state.selected.ranges.has(parsed.key) : false;
+  }
+
+  const dim = SUGGESTION_KIND_TO_DIMENSION[kind];
+  const bucket = dim ? state.selected[dim] : state.selected.searches;
+  const lower = val.toLowerCase();
+  for (const item of bucket) {
+    if (String(item).trim().toLowerCase() === lower) return true;
+  }
+  return false;
+}
+
 function addSearchFilter(rawTerm) {
   const term = String(rawTerm || '').trim();
   if (!term) return;
-  state.selected.searches.add(term);
+
+  const parsedRange = parseRangeQuery(term);
+  if (parsedRange) {
+    if (state.selected.ranges.has(parsedRange.key)) return;
+    state.selected.ranges.set(parsedRange.key, parsedRange);
+  } else {
+    if (isSearchSuggestionActive('Search', term)) return;
+    state.selected.searches.add(term);
+  }
+
   state.page = 1;
-  globalSearchInputEl.value = '';
-  closeSearchDropdown();
+  suggestionRequestSeq += 1;
+  suggestionAbortController?.abort();
+  clearTimeout(suggestionTimer);
+
   renderActivePills();
   refreshDataAndFilters();
+
+  const localMatches = buildLocalSuggestions(term);
+  renderSearchSuggestions(localMatches, term);
+  fetchSearchSuggestions(term);
 }
 
 function selectSearchSuggestion(kind, rawValue) {
   const value = String(rawValue || '').trim();
   if (!value) return;
+  if (isSearchSuggestionActive(kind, value)) return;
 
-  const dim = SUGGESTION_KIND_TO_DIMENSION[kind];
-  globalSearchInputEl.value = '';
-  closeSearchDropdown();
+  state.page = 1;
 
-  if (!dim) {
-    addSearchFilter(value);
-    return;
+  if (kind === 'Range') {
+    const parsedRange = parseRangeQuery(value);
+    if (!parsedRange) return;
+    state.selected.ranges.set(parsedRange.key, parsedRange);
+  } else {
+    const dim = SUGGESTION_KIND_TO_DIMENSION[kind];
+    if (!dim) {
+      state.selected.searches.add(value);
+    } else {
+      state.selected[dim].add(value);
+      updateBadge(dim);
+      const dimDropdown = filterBarEl.querySelector(`.dropdown[data-dimension="${dim}"]`);
+      if (dimDropdown?.classList.contains('open')) {
+        renderDropdownList(dim);
+      }
+    }
   }
 
-  state.selected[dim].add(value);
-  state.page = 1;
-  updateDimensionUI(dim);
+  suggestionRequestSeq += 1;
+  suggestionAbortController?.abort();
+  clearTimeout(suggestionTimer);
+
   renderActivePills();
   refreshDataAndFilters();
+
+  const currentQuery = globalSearchInputEl.value.trim();
+  if (currentQuery) {
+    const localMatches = buildLocalSuggestions(currentQuery);
+    renderSearchSuggestions(localMatches, currentQuery);
+    fetchSearchSuggestions(currentQuery);
+  } else {
+    openSearchHelpDropdown();
+  }
 }
 
 function buildLocalSuggestions(rawQuery) {
+  const parsedRange = parseRangeQuery(rawQuery);
+  if (parsedRange) {
+    return [{ value: rawQuery.trim(), label: parsedRange.label, kind: 'Range' }];
+  }
+
   const keywords = tokenizeKeywords(rawQuery);
   if (!keywords.length) return [];
 
-  const strictMetric = parseStrictMetricQuery(rawQuery);
   const results = [];
   const seen = new Set();
 
@@ -570,16 +690,6 @@ function buildLocalSuggestions(rawQuery) {
     seen.add(key);
     results.push({ value: clean, kind });
   };
-
-  if (strictMetric) {
-    for (const r of state.rows) {
-      const phrase = formatRowMetricPhrase(strictMetric.category.key, r);
-      if (phrase && matchesMetricPhrase(phrase, rawQuery)) {
-        pushSuggestion(phrase, strictMetric.category.label);
-      }
-    }
-    return results.slice(0, 14);
-  }
 
   const dimPools = [
     { list: state.options.tournaments, kind: 'Tournament' },
@@ -595,39 +705,66 @@ function buildLocalSuggestions(rawQuery) {
     }
   }
 
-  for (const r of state.rows) {
-    for (const cat of METRIC_CATEGORIES) {
-      const phrase = formatRowMetricPhrase(cat.key, r);
-      if (phrase && matchesMetricPhrase(phrase, rawQuery)) {
-        pushSuggestion(phrase, cat.label);
-      }
-    }
-  }
-
   return results.slice(0, 14);
 }
 
-function renderSearchSuggestions(suggestions) {
-  if (!suggestions.length) {
-    searchDropdownEl.innerHTML = `<div class="dropdown-empty">No matching items</div>`;
-    searchDropdownEl.classList.add('open');
-    return;
+function renderSearchSuggestions(suggestions, rawQuery = '') {
+  const q = String(rawQuery || globalSearchInputEl.value || '').trim();
+  const parsedRange = parseRangeQuery(q);
+  const rows = [...suggestions];
+
+  if (q && !parsedRange) {
+    const searchActive = isSearchSuggestionActive('Search', q);
+    rows.push({
+      value: q,
+      kind: 'Search',
+      subtle: true,
+      active: searchActive,
+    });
   }
 
-  searchDropdownEl.innerHTML = suggestions
-    .map(
-      (item) => `
-        <button type="button" class="search-suggestion" data-kind="${escapeHtml(item.kind)}" data-value="${escapeHtml(item.value)}">
-          <span>${escapeHtml(item.value)}</span>
-          <span class="search-kind">${escapeHtml(item.kind)}</span>
-        </button>
-      `
-    )
-    .join('');
+  const html = rows.length
+    ? rows
+        .map((item) => {
+          const active = item.active ?? isSearchSuggestionActive(item.kind, item.value);
+          const displayText = item.label || (item.kind === 'Search' ? `Search "${item.value}"` : item.value);
+          const kindHtml = item.subtle ? '' : `<span class="search-kind">${escapeHtml(item.kind)}</span>`;
+          const classes = [
+            'search-suggestion',
+            active && 'is-active',
+            item.subtle && 'is-subtle',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          return `
+            <button
+              type="button"
+              class="${classes}"
+              aria-disabled="${active ? 'true' : 'false'}"
+              data-kind="${escapeHtml(item.kind)}"
+              data-value="${escapeHtml(item.value)}"
+            >
+              <span>${escapeHtml(displayText)}</span>
+              ${kindHtml}
+            </button>
+          `;
+        })
+        .join('')
+    : `<div class="dropdown-empty">No matching items</div>`;
 
-  searchDropdownEl.querySelectorAll('.search-suggestion').forEach((btn) => {
-    btn.addEventListener('click', () => selectSearchSuggestion(btn.dataset.kind || '', btn.dataset.value || ''));
-  });
+  if (html !== lastRenderedSuggestionHtml) {
+    const prevScrollTop = searchDropdownEl.scrollTop;
+    lastRenderedSuggestionHtml = html;
+    searchDropdownEl.innerHTML = html;
+
+    searchDropdownEl.querySelectorAll('.search-suggestion').forEach((btn) => {
+      btn.addEventListener('click', () =>
+        selectSearchSuggestion(btn.dataset.kind || '', btn.dataset.value || '')
+      );
+    });
+    searchDropdownEl.scrollTop = prevScrollTop;
+  }
+
   searchDropdownEl.classList.add('open');
 }
 
@@ -638,39 +775,59 @@ async function fetchSearchSuggestions(rawQuery) {
     return;
   }
 
+  const parsedRange = parseRangeQuery(q);
+  if (parsedRange) {
+    renderSearchSuggestions([{ value: q, label: parsedRange.label, kind: 'Range' }], q);
+    return;
+  }
+
+  const seq = ++suggestionRequestSeq;
+  suggestionAbortController?.abort();
+  const controller = new AbortController();
+  suggestionAbortController = controller;
+
   const localMatches = buildLocalSuggestions(q);
-  if (localMatches.length) renderSearchSuggestions(localMatches);
+  renderSearchSuggestions(localMatches, q);
 
   try {
     const keywords = tokenizeKeywords(q);
     const res = await fetch(
-      `/api/search-suggestions?q=${encodeURIComponent(q)}&keywords=${encodeURIComponent(keywords.join(','))}`
+      `/api/search-suggestions?q=${encodeURIComponent(q)}&keywords=${encodeURIComponent(keywords.join(','))}`,
+      { signal: controller.signal }
     );
     if (!res.ok) return;
     const data = await res.json();
+    if (seq !== suggestionRequestSeq) return;
     if (globalSearchInputEl.value.trim() !== q) return;
 
-    const strictMetric = parseStrictMetricQuery(q);
-    const apiSuggestions = (Array.isArray(data.suggestions) ? data.suggestions : []).filter((item) => {
-      const isMetric = METRIC_CATEGORIES.some((m) => m.label === item.kind);
-      if (isMetric) return matchesMetricPhrase(item.value, q);
-      if (strictMetric) return false;
-      return matchesAllKeywords(`${item.kind} ${item.value}`, keywords);
-    });
+    const apiSuggestions = (Array.isArray(data.suggestions) ? data.suggestions : []).filter((item) =>
+      matchesAllKeywords(`${item.kind} ${item.value}`, keywords)
+    );
 
     const merged = [];
     const seen = new Set();
-    for (const item of [...apiSuggestions, ...localMatches]) {
+
+    for (const item of apiSuggestions) {
       const key = `${item.kind}::${String(item.value).toLowerCase()}`;
       if (!seen.has(key)) {
         seen.add(key);
         merged.push(item);
       }
     }
-    renderSearchSuggestions(merged.slice(0, 14));
+
+    for (const item of localMatches) {
+      const key = `${item.kind}::${String(item.value).toLowerCase()}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(item);
+      }
+    }
+
+    renderSearchSuggestions(merged.slice(0, 14), q);
   } catch (err) {
+    if (err?.name === 'AbortError' || seq !== suggestionRequestSeq) return;
     console.error('Failed to fetch suggestions:', err);
-    if (!localMatches.length) renderSearchSuggestions([]);
+    renderSearchSuggestions(localMatches, q);
   }
 }
 
@@ -752,9 +909,7 @@ function buildDropdowns() {
       if (!wasOpen) {
         dropdown.classList.add('open');
         btn.setAttribute('aria-expanded', 'true');
-        if (dropdown.dataset.dimension === 'judges') {
-          scheduleJudgeTagFit(dropdown.querySelector('[data-list="judges"]'));
-        }
+        renderDropdownList(dropdown.dataset.dimension);
         dropdown.querySelector('.dropdown-search')?.focus();
       }
     });
@@ -1055,6 +1210,15 @@ function renderActivePills() {
     }
   }
 
+  for (const r of state.selected.ranges.values()) {
+    pills.push(`
+      <span class="pill">
+        <strong>Range:</strong> ${escapeHtml(r.label)}
+        <button type="button" aria-label="Remove range ${escapeHtml(r.label)}" data-remove-range="${escapeHtml(r.key)}">${closeIcon}</button>
+      </span>
+    `);
+  }
+
   for (const term of state.selected.searches) {
     pills.push(`
       <span class="pill">
@@ -1072,6 +1236,15 @@ function renderActivePills() {
       state.selected[removeDim].delete(removeVal);
       state.page = 1;
       updateDimensionUI(removeDim);
+      renderActivePills();
+      refreshDataAndFilters();
+    });
+  });
+
+  activePillsEl.querySelectorAll('button[data-remove-range]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selected.ranges.delete(btn.dataset.removeRange);
+      state.page = 1;
       renderActivePills();
       refreshDataAndFilters();
     });
@@ -1177,6 +1350,14 @@ function buildFilterParams(includePagination = false) {
   if (state.selected.searches.size) {
     params.set('searches', [...state.selected.searches].join(','));
   }
+  if (state.selected.ranges.size) {
+    const compactRanges = [...state.selected.ranges.values()].map(({ metric, op, value, min, max }) => ({
+      metric,
+      op,
+      ...(op === 'between' ? { min, max } : { value }),
+    }));
+    params.set('ranges', JSON.stringify(compactRanges));
+  }
   if (includePagination) {
     params.set('limit', String(state.limit));
     params.set('page', String(state.page));
@@ -1216,14 +1397,20 @@ async function fetchFilters() {
     if (!stillExists) state.judgeFocusCaption = '';
   }
 
-  DIMENSIONS.forEach(({ key }) => renderDropdownList(key));
+  filterBarEl.querySelectorAll('.dropdown.open').forEach((dropdown) => {
+    renderDropdownList(dropdown.dataset.dimension);
+  });
 }
 
 async function fetchScores() {
+  const hasCaptionRange = [...state.selected.ranges.values()].some(
+    (r) => r.metric === 'caption_score' || r.metric === 'caption_rank'
+  );
   state.showCaptionColumns =
     state.selected.captions.size > 0 ||
     state.selected.judges.size > 0 ||
-    state.selected.searches.size > 0;
+    state.selected.searches.size > 0 ||
+    hasCaptionRange;
   containerEl?.classList.toggle('caption-mode', state.showCaptionColumns);
   statusTextEl.textContent = 'Querying...';
 
@@ -1267,6 +1454,8 @@ async function init() {
     addSearchFilter(globalSearchInputEl.value);
   });
   clearSearchBtnEl.addEventListener('click', () => {
+    suggestionRequestSeq += 1;
+    suggestionAbortController?.abort();
     clearTimeout(suggestionTimer);
     globalSearchInputEl.value = '';
     globalSearchInputEl.focus();
@@ -1304,8 +1493,11 @@ async function init() {
       updateDimensionUI(key);
     }
     state.judgeFocusCaption = '';
+    suggestionRequestSeq += 1;
+    suggestionAbortController?.abort();
     clearTimeout(suggestionTimer);
     state.selected.searches.clear();
+    state.selected.ranges.clear();
     globalSearchInputEl.value = '';
     closeSearchDropdown();
     state.page = 1;
