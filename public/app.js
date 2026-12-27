@@ -46,18 +46,24 @@ const RANGE_ALIASES = new Map([
   ['total', 'total_score'],
   ['total score', 'total_score'],
   ['total_score', 'total_score'],
+  ['total-score', 'total_score'],
+  ['totalscore', 'total_score'],
   ['score', 'total_score'],
   ['rank', 'overall_rank'],
   ['overall', 'overall_rank'],
   ['overall rank', 'overall_rank'],
   ['overall_rank', 'overall_rank'],
+  ['overall-rank', 'overall_rank'],
+  ['overallrank', 'overall_rank'],
   ['caption', 'caption_score'],
   ['caption score', 'caption_score'],
   ['caption_score', 'caption_score'],
   ['caption-score', 'caption_score'],
+  ['captionscore', 'caption_score'],
   ['caption rank', 'caption_rank'],
   ['caption_rank', 'caption_rank'],
   ['caption-rank', 'caption_rank'],
+  ['captionrank', 'caption_rank'],
 ]);
 
 const COLUMNS_OVERALL = [
@@ -569,7 +575,7 @@ function closeSearchDropdown() {
 function openSearchHelpDropdown() {
   const html = `
     <div class="dropdown-empty">
-      Search corps, tournaments, captions, or judges — or enter a range like <code>total&gt;=95</code>, <code>rank&lt;=3</code>, or <code>caption-score:18..19.5</code>.
+      Search corps, tournaments, captions, or judges — or enter a range like <code>total&gt;=95</code>, <code>totalscore=90</code>, <code>rank&lt;=3</code>, or <code>caption-score:18..19.5</code>.
     </div>
   `;
   if (html !== lastRenderedSuggestionHtml) {
