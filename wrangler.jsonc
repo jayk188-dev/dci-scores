@@ -1,0 +1,16 @@
+{
+  "name": "dci-scores-explorer",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-26",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dci-scores",
+      "database_id": "412aedb2-cf37-4eee-afbd-fa4cd5a7c874"
+    }
+  ]
+}
